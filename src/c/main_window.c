@@ -1,0 +1,766 @@
+#include "main_window.h"
+#include "model.h"
+#include "comms.h"
+#include "map_layer.h"
+#include "detail_window.h"
+#include "directions_window.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef enum {
+  MODE_LANDING = 0,
+  MODE_NEARBY_LIST = 1,
+  MODE_DESTINATIONS = 2,
+  MODE_FULL_MAP = 3
+} MainViewMode;
+
+static Window *s_window = NULL;
+static MapLayer *s_map_layer = NULL;
+static Layer *s_nearby_layer = NULL;
+static Layer *s_dest_layer = NULL;
+
+static MainViewMode s_mode = MODE_LANDING;
+static int16_t s_nearby_idx = 0;
+static int16_t s_nearby_scroll_y = 0;
+static int16_t s_dest_idx = 0;
+static int16_t s_dest_scroll_y = 0;
+
+static bool s_save_toast = false;
+static AppTimer *s_toast_timer = NULL;
+static AppTimer *s_vehicle_timer = NULL;
+static AppTimer *s_pan_fetch_timer = NULL;
+static bool s_window_visible = false;
+
+#ifdef PBL_TOUCH
+static bool s_touch_down = false;
+static int16_t s_touch_start_x = 0;
+static int16_t s_touch_start_y = 0;
+static int16_t s_touch_last_x = 0;
+static int16_t s_touch_last_y = 0;
+static int16_t s_touch_total_move = 0;
+#endif
+
+static int16_t list_header_h(GRect bounds) {
+  return (bounds.size.w >= 180) ? 22 : 18;
+}
+
+static int16_t nearby_row_h(GRect bounds) {
+  return (bounds.size.w >= 180) ? 43 : 32;
+}
+
+static int16_t dest_row_h(GRect bounds) {
+  return (bounds.size.w >= 180) ? 43 : 32;
+}
+
+static void ensure_nearby_visible(void) {
+  if (!s_nearby_layer) return;
+  GRect b = layer_get_bounds(s_nearby_layer);
+  int16_t hh = list_header_h(b);
+  int16_t rh = nearby_row_h(b);
+  int16_t view_h = b.size.h - hh;
+  if (view_h <= 0) return;
+  int16_t top = s_nearby_idx * rh;
+  int16_t bot = top + rh;
+  if (top < s_nearby_scroll_y) {
+    s_nearby_scroll_y = top;
+  } else if (bot > s_nearby_scroll_y + view_h) {
+    s_nearby_scroll_y = bot - view_h;
+  }
+  if (s_nearby_scroll_y < 0) s_nearby_scroll_y = 0;
+}
+
+static void ensure_dest_visible(void) {
+  if (!s_dest_layer) return;
+  GRect b = layer_get_bounds(s_dest_layer);
+  int16_t hh = list_header_h(b);
+  int16_t rh = dest_row_h(b);
+  int16_t view_h = b.size.h - hh;
+  if (view_h <= 0) return;
+  int16_t top = s_dest_idx * rh;
+  int16_t bot = top + rh;
+  if (top < s_dest_scroll_y) {
+    s_dest_scroll_y = top;
+  } else if (bot > s_dest_scroll_y + view_h) {
+    s_dest_scroll_y = bot - view_h;
+  }
+  if (s_dest_scroll_y < 0) s_dest_scroll_y = 0;
+}
+
+#ifdef PBL_TOUCH
+static void pan_fetch_timer_cb(void *ctx) {
+  s_pan_fetch_timer = NULL;
+  if (s_mode != MODE_FULL_MAP || !s_map_layer) return;
+  AppState *st = model_get();
+  int32_t clat = 0, clon = 0;
+  map_layer_get_center(s_map_layer, &clat, &clon);
+  int16_t dx = 0, dy = 0;
+  model_latlon_to_meters(clat, clon, st->map_origin_lat_e5, st->map_origin_lon_e5, &dx, &dy);
+  int32_t dist2 = (int32_t)dx * dx + (int32_t)dy * dy;
+  if (dist2 > 320 * 320) {
+    comms_request_map_region(clat, clon, map_layer_get_fetch_radius_m(s_map_layer));
+  }
+}
+#endif
+
+static void vehicle_refresh_timer_cb(void *ctx) {
+  s_vehicle_timer = NULL;
+  if (s_mode == MODE_FULL_MAP && s_window_visible && s_map_layer) {
+    int32_t clat = 0, clon = 0;
+    map_layer_get_center(s_map_layer, &clat, &clon);
+    comms_request_refresh_vehicles(clat, clon, map_layer_get_fetch_radius_m(s_map_layer));
+    s_vehicle_timer = app_timer_register(25000, vehicle_refresh_timer_cb, NULL);
+  }
+}
+
+static void toast_timer_cb(void *ctx) {
+  s_toast_timer = NULL;
+  s_save_toast = false;
+  if (s_dest_layer) layer_mark_dirty(s_dest_layer);
+}
+
+static void update_touch_subscription(void) {
+  if (!s_window) return;
+#ifdef PBL_TOUCH
+  if (s_mode == MODE_FULL_MAP && s_window_visible) {
+    window_set_touch_bridge_disabled(s_window, true);
+    if (touch_service_is_enabled()) {
+      // Unsubscribe first to ensure no duplicate subscription
+      touch_service_unsubscribe();
+      extern void main_map_touch_handler(const TouchEvent *event, void *context);
+      touch_service_subscribe(main_map_touch_handler, NULL);
+    }
+  } else {
+    s_touch_down = false;
+    touch_service_unsubscribe();
+    window_set_touch_bridge_disabled(s_window, false);
+  }
+#endif
+}
+
+#ifdef PBL_TOUCH
+void main_map_touch_handler(const TouchEvent *event, void *context) {
+  if (s_mode != MODE_FULL_MAP || !s_map_layer || event->non_navigational) return;
+  switch (event->type) {
+    case TouchEvent_Touchdown:
+      s_touch_down = true;
+      s_touch_start_x = event->x;
+      s_touch_start_y = event->y;
+      s_touch_last_x = event->x;
+      s_touch_last_y = event->y;
+      s_touch_total_move = 0;
+      if (s_pan_fetch_timer) {
+        app_timer_cancel(s_pan_fetch_timer);
+        s_pan_fetch_timer = NULL;
+      }
+      break;
+    case TouchEvent_PositionUpdate:
+      if (s_touch_down) {
+        int16_t dx = event->x - s_touch_last_x;
+        int16_t dy = event->y - s_touch_last_y;
+        s_touch_total_move += (int16_t)(abs(dx) + abs(dy));
+        if (dx != 0 || dy != 0) {
+          map_layer_pan_by_pixels(s_map_layer, dx, dy);
+          s_touch_last_x = event->x;
+          s_touch_last_y = event->y;
+        }
+      }
+      break;
+    case TouchEvent_Liftoff:
+      if (s_touch_down) {
+        s_touch_down = false;
+        if (s_touch_total_move < 10) {
+          if (map_layer_handle_tap(s_map_layer, event->x, event->y)) {
+            // Subtle tactile tap feedback on pin selection
+            vibes_enqueue_custom_pattern((VibePattern) {
+              .durations = (uint32_t[]){ 20 },
+              .num_segments = 1
+            });
+          }
+        } else {
+          if (s_pan_fetch_timer) app_timer_cancel(s_pan_fetch_timer);
+          s_pan_fetch_timer = app_timer_register(450, pan_fetch_timer_cb, NULL);
+        }
+      }
+      break;
+  }
+}
+#endif
+
+static void animate_layer_to(Layer *layer, GRect target, bool animate) {
+  if (!layer) return;
+  GRect current = layer_get_frame(layer);
+  if (grect_equal(&current, &target)) return;
+  if (!animate) {
+    layer_set_frame(layer, target);
+    return;
+  }
+  PropertyAnimation *anim = property_animation_create_layer_frame(layer, &current, &target);
+  if (!anim) {
+    layer_set_frame(layer, target);
+    return;
+  }
+  Animation *a = property_animation_get_animation(anim);
+  animation_set_duration(a, 200);
+  animation_set_curve(a, AnimationCurveEaseOut);
+  animation_schedule(a);
+}
+
+static void apply_mode(MainViewMode new_mode, bool animate) {
+  if (!s_window) return;
+  GRect b = layer_get_bounds(window_get_root_layer(s_window));
+  int16_t w = b.size.w;
+  int16_t h = b.size.h;
+  int16_t h_third = h / 3;
+  int16_t h_two_thirds = h - h_third;
+
+  s_mode = new_mode;
+  animation_unschedule_all();
+
+  if (s_vehicle_timer) {
+    app_timer_cancel(s_vehicle_timer);
+    s_vehicle_timer = NULL;
+  }
+  if (s_pan_fetch_timer) {
+    app_timer_cancel(s_pan_fetch_timer);
+    s_pan_fetch_timer = NULL;
+  }
+
+  switch (s_mode) {
+    case MODE_LANDING:
+      map_layer_set_mode(s_map_layer, MAP_MODE_TOP_FOCUSED);
+      map_layer_set_highlighted_nearby(s_map_layer, -1);
+      map_layer_center_on_user(s_map_layer);
+      animate_layer_to(s_map_layer, GRect(0, 0, w, h_third), animate);
+      animate_layer_to(s_nearby_layer, GRect(0, h_third, w, h_two_thirds), animate);
+      animate_layer_to(s_dest_layer, GRect(0, -h_two_thirds, w, h_two_thirds), animate);
+      break;
+
+    case MODE_NEARBY_LIST:
+      map_layer_set_mode(s_map_layer, MAP_MODE_TOP_PASSIVE);
+      map_layer_set_highlighted_nearby(s_map_layer, s_nearby_idx);
+      animate_layer_to(s_map_layer, GRect(0, 0, w, h_third), animate);
+      animate_layer_to(s_nearby_layer, GRect(0, h_third, w, h_two_thirds), animate);
+      animate_layer_to(s_dest_layer, GRect(0, -h_two_thirds, w, h_two_thirds), animate);
+      break;
+
+    case MODE_DESTINATIONS:
+      map_layer_set_mode(s_map_layer, MAP_MODE_BOTTOM_PASSIVE);
+      map_layer_set_highlighted_dest(s_map_layer, s_dest_idx);
+      map_layer_center_on_user(s_map_layer);
+      animate_layer_to(s_dest_layer, GRect(0, 0, w, h_two_thirds), animate);
+      animate_layer_to(s_map_layer, GRect(0, h_two_thirds, w, h_third), animate);
+      animate_layer_to(s_nearby_layer, GRect(0, h, w, h_two_thirds), animate);
+      break;
+
+    case MODE_FULL_MAP:
+      map_layer_set_mode(s_map_layer, MAP_MODE_FULL_EXPLORE);
+      map_layer_clear_selection(s_map_layer);
+      animate_layer_to(s_map_layer, GRect(0, 0, w, h), animate);
+      animate_layer_to(s_nearby_layer, GRect(0, h, w, h_two_thirds), animate);
+      animate_layer_to(s_dest_layer, GRect(0, -h_two_thirds, w, h_two_thirds), animate);
+      s_vehicle_timer = app_timer_register(25000, vehicle_refresh_timer_cb, NULL);
+      break;
+  }
+
+  update_touch_subscription();
+  layer_mark_dirty(s_nearby_layer);
+  layer_mark_dirty(s_dest_layer);
+  layer_mark_dirty(s_map_layer);
+}
+
+static void draw_nearby_layer(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  AppState *st = model_get();
+  bool list_focused = (s_mode == MODE_NEARBY_LIST);
+
+  GFont f14 = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  GFont f18b = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+
+  int16_t hh = list_header_h(bounds);
+  int16_t rh = nearby_row_h(bounds);
+  bool wide = (bounds.size.w >= 180);
+
+  // White paper background
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  // List rows (drawn before header so scrolled items clip under header cleanly)
+  int16_t y = hh - s_nearby_scroll_y;
+  if (st->nearby_count == 0) {
+    graphics_context_set_text_color(ctx, GColorDarkGray);
+    const char *msg = st->nearby_loading ? "Finding nearest Irish transit stops..."
+                                         : (st->status_msg[0] ? st->status_msg : "No stops nearby");
+    graphics_draw_text(ctx, msg, f14b,
+                       GRect(10, hh + 24, bounds.size.w - 20, 48),
+                       GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+    graphics_draw_text(ctx, "Hold SEL to refresh · UP Destinations", f14,
+                       GRect(10, hh + 76, bounds.size.w - 20, 34),
+                       GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  } else {
+    for (uint8_t i = 0; i < st->nearby_count; i++) {
+      if (y + rh > hh && y < bounds.size.h) {
+        const NearbyItem *it = &st->nearby[i];
+        bool selected = (list_focused && (int16_t)i == s_nearby_idx);
+        GColor mcol = model_mode_color(it->mode);
+
+        if (selected) {
+          graphics_context_set_fill_color(ctx, GColorBlack);
+          graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, rh), 0, GCornerNone);
+          graphics_context_set_fill_color(ctx, mcol);
+          graphics_fill_rect(ctx, GRect(0, y, 4, rh), 0, GCornerNone);
+        } else {
+          graphics_context_set_fill_color(ctx, GColorLightGray);
+          graphics_fill_rect(ctx, GRect(0, y + rh - 1, bounds.size.w, 1), 0, GCornerNone);
+        }
+
+        // Route pill on left
+        int16_t pill_w = wide ? 38 : 30;
+        int16_t pill_h = wide ? 20 : 16;
+        GRect pill = GRect(6, y + 5, pill_w, pill_h);
+        graphics_context_set_fill_color(ctx, mcol);
+        graphics_fill_rect(ctx, pill, 3, GCornersAll);
+        graphics_context_set_text_color(ctx, GColorWhite);
+        const char *badge = it->route[0] ? it->route : model_mode_short(it->mode);
+        graphics_draw_text(ctx, badge, f14b,
+                           GRect(pill.origin.x + 1, pill.origin.y + (wide ? 1 : -1), pill_w - 2, 18),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+        // Distance under pill
+        char dist_s[10];
+        model_format_distance(it->distance_m, dist_s, sizeof(dist_s));
+        graphics_context_set_text_color(ctx, selected ? GColorChromeYellow : GColorDarkGray);
+        graphics_draw_text(ctx, dist_s, f14,
+                           GRect(4, y + pill_h + 5, pill_w + 4, 14),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+        // ETA right column
+        int16_t eta_w = wide ? 42 : 34;
+        char eta_s[10];
+        model_format_eta(it->eta_mins, it->cancelled, eta_s, sizeof(eta_s));
+        GColor eta_col = it->cancelled
+                             ? GColorRed
+                             : (selected
+                                    ? (it->eta_mins == 0 ? GColorChromeYellow : GColorMintGreen)
+                                    : (it->eta_mins == 0 ? GColorRed : GColorBlack));
+        graphics_context_set_text_color(ctx, eta_col);
+        graphics_draw_text(ctx, eta_s, f18b,
+                           GRect(bounds.size.w - eta_w - 5, y + 2, eta_w, 22),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+
+        // Clock ETA + live dot bottom-right
+        if (it->eta_clock[0]) {
+          graphics_context_set_text_color(ctx, selected ? GColorLightGray : GColorDarkGray);
+          graphics_draw_text(ctx, it->eta_clock, f14,
+                             GRect(bounds.size.w - eta_w - 5, y + (wide ? 23 : 16), eta_w, 14),
+                             GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+        }
+        if (it->is_live) {
+          graphics_context_set_fill_color(ctx, selected ? GColorMintGreen : GColorJaegerGreen);
+          graphics_fill_circle(ctx, GPoint(bounds.size.w - eta_w - 7, y + 12), 2);
+        }
+
+        // Stop Name & Headsign center column
+        int16_t tx = 6 + pill_w + 5;
+        int16_t tw = bounds.size.w - tx - eta_w - 11;
+        graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
+        graphics_draw_text(ctx, it->stop_name, wide ? f18b : f14b,
+                           GRect(tx, y + 2, tw, wide ? 21 : 16),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+        char sub[34];
+        if (it->headsign[0]) {
+          snprintf(sub, sizeof(sub), "-> %s", it->headsign);
+        } else {
+          snprintf(sub, sizeof(sub), "%s · %s", model_mode_short(it->mode),
+                   it->stop_code[0] ? it->stop_code : "Tap for ETAs");
+        }
+        graphics_context_set_text_color(ctx, selected ? GColorMintGreen : GColorDarkGray);
+        graphics_draw_text(ctx, sub, f14,
+                           GRect(tx, y + (wide ? 23 : 16), tw, 15),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+      }
+      y += rh;
+    }
+  }
+
+  // Section header bar (drawn over top of list area)
+  GColor hdr_col = list_focused ? GColorBlack : GColorDarkGreen;
+  graphics_context_set_fill_color(ctx, hdr_col);
+  graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, hh), 0, GCornerNone);
+
+  char hdr_left[38];
+  snprintf(hdr_left, sizeof(hdr_left), "NEARBY · %s", st->area_name);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, hdr_left, f14b, GRect(6, 2, bounds.size.w - 60, hh - 2),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  char hdr_right[16];
+  if (list_focused && st->nearby_count > 0) {
+    snprintf(hdr_right, sizeof(hdr_right), "%d/%u", (int)(s_nearby_idx + 1),
+             (unsigned)st->nearby_count);
+  } else if (st->nearby_loading) {
+    snprintf(hdr_right, sizeof(hdr_right), "SYNC...");
+  } else {
+    snprintf(hdr_right, sizeof(hdr_right), "v LIST");
+  }
+  graphics_context_set_text_color(ctx, GColorMintGreen);
+  graphics_draw_text(ctx, hdr_right, f14b, GRect(bounds.size.w - 58, 2, 52, hh - 2),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+}
+
+static void draw_dest_icon(GContext *ctx, uint8_t cat, GRect box, bool selected) {
+  GColor bg = GColorCobaltBlue;
+  switch (cat) {
+    case CAT_HOME: bg = GColorJaegerGreen; break;
+    case CAT_WORK: bg = GColorOrange; break;
+    case CAT_AIRPORT: bg = GColorVividCerulean; break;
+    case CAT_RAIL: bg = GColorCobaltBlue; break;
+    case CAT_UNI: bg = GColorPurple; break;
+    default: bg = GColorRed; break;
+  }
+  graphics_context_set_fill_color(ctx, bg);
+  graphics_fill_rect(ctx, box, 4, GCornersAll);
+
+  // Crisp minimalist glyph inside icon badge
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  int16_t cx = box.origin.x + box.size.w / 2;
+  int16_t cy = box.origin.y + box.size.h / 2;
+  if (cat == CAT_HOME) {
+    graphics_fill_rect(ctx, GRect(cx - 5, cy - 1, 10, 7), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 7, cy - 4, 14, 3), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 3, cy - 7, 6, 3), 0, GCornerNone);
+  } else if (cat == CAT_RAIL) {
+    graphics_fill_rect(ctx, GRect(cx - 5, cy - 6, 10, 11), 2, GCornersAll);
+    graphics_context_set_fill_color(ctx, bg);
+    graphics_fill_rect(ctx, GRect(cx - 3, cy - 4, 6, 4), 0, GCornerNone);
+  } else if (cat == CAT_AIRPORT) {
+    graphics_fill_rect(ctx, GRect(cx - 1, cy - 7, 3, 14), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 7, cy - 2, 14, 3), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 4, cy + 4, 8, 2), 0, GCornerNone);
+  } else {
+    graphics_fill_circle(ctx, GPoint(cx, cy - 1), 4);
+    graphics_fill_rect(ctx, GRect(cx - 1, cy + 2, 3, 4), 0, GCornerNone);
+  }
+  (void)selected;
+}
+
+static void draw_dest_layer(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  AppState *st = model_get();
+
+  GFont f14 = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  GFont f18b = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+
+  int16_t hh = list_header_h(bounds);
+  int16_t rh = dest_row_h(bounds);
+  bool wide = (bounds.size.w >= 180);
+
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+
+  int16_t total_rows = (int16_t)st->dest_count + 1;
+  int16_t y = hh - s_dest_scroll_y;
+
+  for (int16_t i = 0; i < total_rows; i++) {
+    if (y + rh > hh && y < bounds.size.h) {
+      bool selected = (s_mode == MODE_DESTINATIONS && i == s_dest_idx);
+
+      if (i == (int16_t)st->dest_count) {
+        GColor bg = selected ? GColorJaegerGreen : GColorLightGray;
+        graphics_context_set_fill_color(ctx, bg);
+        graphics_fill_rect(ctx, GRect(6, y + 4, bounds.size.w - 12, rh - 8), 4, GCornersAll);
+        graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
+        const char *lbl = s_save_toast ? "Saved Current Area!" : "+ Save Current Location";
+        graphics_draw_text(ctx, lbl, f14b, GRect(10, y + (wide ? 11 : 6), bounds.size.w - 20, 20),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+      } else {
+        const SavedDest *d = &st->dests[i];
+        if (selected) {
+          graphics_context_set_fill_color(ctx, GColorBlack);
+          graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, rh), 0, GCornerNone);
+          graphics_context_set_fill_color(ctx, GColorVividCerulean);
+          graphics_fill_rect(ctx, GRect(0, y, 4, rh), 0, GCornerNone);
+        } else {
+          graphics_context_set_fill_color(ctx, GColorLightGray);
+          graphics_fill_rect(ctx, GRect(0, y + rh - 1, bounds.size.w, 1), 0, GCornerNone);
+        }
+
+        int16_t icon_sz = wide ? 26 : 20;
+        draw_dest_icon(ctx, d->category, GRect(7, y + (rh - icon_sz) / 2, icon_sz, icon_sz), selected);
+
+        int16_t tx = 7 + icon_sz + 7;
+        int16_t tw = bounds.size.w - tx - 24;
+        graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
+        graphics_draw_text(ctx, d->name, wide ? f18b : f14b,
+                           GRect(tx, y + 2, tw, wide ? 21 : 16),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+        char dist_s[10];
+        model_format_distance(d->dist_100m * 100, dist_s, sizeof(dist_s));
+        char sub[40];
+        snprintf(sub, sizeof(sub), "%s · %s", dist_s, d->subtitle[0] ? d->subtitle : "Ireland");
+        graphics_context_set_text_color(ctx, selected ? GColorMintGreen : GColorDarkGray);
+        graphics_draw_text(ctx, sub, f14,
+                           GRect(tx, y + (wide ? 23 : 16), tw + 12, 15),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+        if (selected) {
+          graphics_context_set_text_color(ctx, GColorChromeYellow);
+          graphics_draw_text(ctx, ">", f18b,
+                             GRect(bounds.size.w - 20, y + (wide ? 8 : 4), 14, 24),
+                             GTextOverflowModeFill, GTextAlignmentRight, NULL);
+        }
+      }
+    }
+    y += rh;
+  }
+
+  // Header bar
+  graphics_context_set_fill_color(ctx, GColorCobaltBlue);
+  graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, hh), 0, GCornerNone);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, "SAVED DESTINATIONS", f14b, GRect(6, 2, bounds.size.w - 46, hh - 2),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  char cnt_s[10];
+  snprintf(cnt_s, sizeof(cnt_s), "%u", (unsigned)st->dest_count);
+  graphics_context_set_text_color(ctx, GColorChromeYellow);
+  graphics_draw_text(ctx, cnt_s, f14b, GRect(bounds.size.w - 40, 2, 34, hh - 2),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+}
+
+static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (s_mode == MODE_LANDING) {
+    s_dest_idx = 0;
+    s_dest_scroll_y = 0;
+    apply_mode(MODE_DESTINATIONS, true);
+  } else if (s_mode == MODE_NEARBY_LIST) {
+    if (s_nearby_idx > 0) {
+      s_nearby_idx--;
+      ensure_nearby_visible();
+      map_layer_set_highlighted_nearby(s_map_layer, s_nearby_idx);
+      layer_mark_dirty(s_nearby_layer);
+    } else {
+      apply_mode(MODE_LANDING, true);
+    }
+  } else if (s_mode == MODE_DESTINATIONS) {
+    if (s_dest_idx > 0) {
+      s_dest_idx--;
+      ensure_dest_visible();
+      map_layer_set_highlighted_dest(s_map_layer, s_dest_idx);
+      layer_mark_dirty(s_dest_layer);
+    }
+  } else if (s_mode == MODE_FULL_MAP) {
+    map_layer_zoom_in(s_map_layer);
+  }
+}
+
+static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
+  AppState *st = model_get();
+  if (s_mode == MODE_LANDING) {
+    if (st->nearby_count > 0) {
+      s_nearby_idx = 0;
+      s_nearby_scroll_y = 0;
+      apply_mode(MODE_NEARBY_LIST, true);
+    }
+  } else if (s_mode == MODE_NEARBY_LIST) {
+    if (s_nearby_idx + 1 < (int16_t)st->nearby_count) {
+      s_nearby_idx++;
+      ensure_nearby_visible();
+      map_layer_set_highlighted_nearby(s_map_layer, s_nearby_idx);
+      layer_mark_dirty(s_nearby_layer);
+    }
+  } else if (s_mode == MODE_DESTINATIONS) {
+    int16_t max_row = (int16_t)st->dest_count; // includes Save Current Loc row
+    if (s_dest_idx < max_row) {
+      s_dest_idx++;
+      ensure_dest_visible();
+      map_layer_set_highlighted_dest(s_map_layer, s_dest_idx);
+      layer_mark_dirty(s_dest_layer);
+    } else {
+      apply_mode(MODE_LANDING, true);
+    }
+  } else if (s_mode == MODE_FULL_MAP) {
+    map_layer_zoom_out(s_map_layer);
+  }
+}
+
+static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
+  AppState *st = model_get();
+  if (s_mode == MODE_LANDING) {
+    apply_mode(MODE_FULL_MAP, true);
+  } else if (s_mode == MODE_NEARBY_LIST) {
+    if (s_nearby_idx >= 0 && s_nearby_idx < (int16_t)st->nearby_count) {
+      const NearbyItem *it = &st->nearby[s_nearby_idx];
+      comms_request_stop_detail(s_nearby_idx, it->stop_name, it->lat_e5, it->lon_e5);
+      detail_window_push();
+    }
+  } else if (s_mode == MODE_DESTINATIONS) {
+    if (s_dest_idx < (int16_t)st->dest_count) {
+      comms_request_directions(s_dest_idx, 0);
+      directions_window_push(s_dest_idx);
+    } else {
+      comms_request_save_dest(true, st->area_name, "Saved GPS Spot",
+                              st->user_lat_e5, st->user_lon_e5);
+      s_save_toast = true;
+      vibes_short_pulse();
+      if (s_toast_timer) app_timer_cancel(s_toast_timer);
+      s_toast_timer = app_timer_register(2000, toast_timer_cb, NULL);
+      layer_mark_dirty(s_dest_layer);
+    }
+  } else if (s_mode == MODE_FULL_MAP) {
+    MapSelection sel = map_layer_get_selection(s_map_layer);
+    if (sel.has_selection && !sel.is_vehicle && sel.index >= 0 &&
+        sel.index < (int16_t)st->map_stop_count) {
+      const MapStop *ms = &st->map_stops[sel.index];
+      int32_t slat = st->map_origin_lat_e5, slon = st->map_origin_lon_e5;
+      model_meters_to_latlon(ms->dx_m, ms->dy_m, st->map_origin_lat_e5,
+                             st->map_origin_lon_e5, &slat, &slon);
+      comms_request_stop_detail(ms->nearby_idx, ms->name, slat, slon);
+      detail_window_push();
+    } else {
+      map_layer_center_on_user(s_map_layer);
+      comms_request_map_region(st->user_lat_e5, st->user_lon_e5,
+                               map_layer_get_fetch_radius_m(s_map_layer));
+    }
+  }
+}
+
+static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
+  vibes_short_pulse();
+  comms_request_init_sync();
+  if (s_nearby_layer) layer_mark_dirty(s_nearby_layer);
+}
+
+static void back_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (s_mode != MODE_LANDING) {
+    apply_mode(MODE_LANDING, true);
+  } else {
+    window_stack_pop(true);
+  }
+}
+
+static void click_config_provider(void *context) {
+  window_single_repeating_click_subscribe(BUTTON_ID_UP, 120, up_click_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 120, down_click_handler);
+  window_single_click_subscribe(BUTTON_ID_SELECT, select_click_handler);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 650, select_long_handler, NULL);
+  window_single_click_subscribe(BUTTON_ID_BACK, back_click_handler);
+}
+
+static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
+  if (s_map_layer) layer_mark_dirty(s_map_layer);
+}
+
+static void window_load(Window *window) {
+  Layer *root = window_get_root_layer(window);
+  GRect b = layer_get_bounds(root);
+  int16_t h_third = b.size.h / 3;
+  int16_t h_two_thirds = b.size.h - h_third;
+
+  s_map_layer = map_layer_create(GRect(0, 0, b.size.w, h_third));
+  s_nearby_layer = layer_create(GRect(0, h_third, b.size.w, h_two_thirds));
+  layer_set_update_proc(s_nearby_layer, draw_nearby_layer);
+
+  s_dest_layer = layer_create(GRect(0, -h_two_thirds, b.size.w, h_two_thirds));
+  layer_set_update_proc(s_dest_layer, draw_dest_layer);
+
+  // Layer order: list layers under map layer so full-screen map seamlessly covers
+  layer_add_child(root, s_nearby_layer);
+  layer_add_child(root, s_dest_layer);
+  layer_add_child(root, s_map_layer);
+
+  apply_mode(MODE_LANDING, false);
+  tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+}
+
+static void window_appear(Window *window) {
+  s_window_visible = true;
+  update_touch_subscription();
+  if (s_mode == MODE_FULL_MAP && !s_vehicle_timer) {
+    s_vehicle_timer = app_timer_register(25000, vehicle_refresh_timer_cb, NULL);
+  }
+}
+
+static void window_disappear(Window *window) {
+  s_window_visible = false;
+  update_touch_subscription();
+  if (s_vehicle_timer) {
+    app_timer_cancel(s_vehicle_timer);
+    s_vehicle_timer = NULL;
+  }
+}
+
+static void window_unload(Window *window) {
+  s_window_visible = false;
+  tick_timer_service_unsubscribe();
+  animation_unschedule_all();
+#ifdef PBL_TOUCH
+  touch_service_unsubscribe();
+  window_set_touch_bridge_disabled(window, false);
+#endif
+  if (s_toast_timer) {
+    app_timer_cancel(s_toast_timer);
+    s_toast_timer = NULL;
+  }
+  if (s_vehicle_timer) {
+    app_timer_cancel(s_vehicle_timer);
+    s_vehicle_timer = NULL;
+  }
+  if (s_pan_fetch_timer) {
+    app_timer_cancel(s_pan_fetch_timer);
+    s_pan_fetch_timer = NULL;
+  }
+  map_layer_destroy(s_map_layer);
+  s_map_layer = NULL;
+  layer_destroy(s_nearby_layer);
+  s_nearby_layer = NULL;
+  layer_destroy(s_dest_layer);
+  s_dest_layer = NULL;
+}
+
+void main_window_init(void) {
+  s_window = window_create();
+  window_set_click_config_provider(s_window, click_config_provider);
+  window_set_window_handlers(s_window, (WindowHandlers) {
+    .load = window_load,
+    .appear = window_appear,
+    .disappear = window_disappear,
+    .unload = window_unload
+  });
+  window_stack_push(s_window, true);
+}
+
+void main_window_deinit(void) {
+  if (s_window) {
+    window_destroy(s_window);
+    s_window = NULL;
+  }
+}
+
+void main_window_on_data(uint32_t flags) {
+  AppState *st = model_get();
+  if ((flags & UPDATE_LOCATION) && s_map_layer && s_mode != MODE_FULL_MAP) {
+    map_layer_center_on_user(s_map_layer);
+  }
+  if ((flags & UPDATE_NEARBY) && s_nearby_layer) {
+    if (s_nearby_idx >= (int16_t)st->nearby_count && st->nearby_count > 0) {
+      s_nearby_idx = (int16_t)st->nearby_count - 1;
+    }
+    ensure_nearby_visible();
+    layer_mark_dirty(s_nearby_layer);
+  }
+  if ((flags & UPDATE_DESTINATIONS) && s_dest_layer) {
+    if (s_dest_idx > (int16_t)st->dest_count) {
+      s_dest_idx = 0;
+    }
+    ensure_dest_visible();
+    layer_mark_dirty(s_dest_layer);
+  }
+  if ((flags & (UPDATE_MAP | UPDATE_STATUS)) && s_map_layer) {
+    layer_mark_dirty(s_map_layer);
+    if (s_nearby_layer) layer_mark_dirty(s_nearby_layer);
+  }
+}

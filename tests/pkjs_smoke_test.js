@@ -1,0 +1,210 @@
+"use strict";
+
+var assert = require("assert");
+var http = require("http");
+var https = require("https");
+var zlib = require("zlib");
+var urlMod = require("url");
+
+// Minimal XHR polyfill for running ES5 PKJS modules under Node.js
+global.XMLHttpRequest = function () {
+  this.readyState = 0;
+  this.status = 0;
+  this.responseType = "";
+  this.response = null;
+  this.responseText = "";
+  this.timeout = 8000;
+  this._headers = {};
+  this._method = "GET";
+  this._url = "";
+  this.onreadystatechange = null;
+  this.ontimeout = null;
+  this.onerror = null;
+};
+
+global.XMLHttpRequest.prototype.open = function (method, url) {
+  this._method = method;
+  this._url = url;
+};
+
+global.XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+  this._headers[k] = v;
+};
+
+global.XMLHttpRequest.prototype.send = function (body) {
+  var self = this;
+  var parsed = urlMod.parse(this._url);
+  var lib = parsed.protocol === "https:" ? https : http;
+  var headers = Object.assign({}, this._headers);
+  if (body) {
+    headers["Content-Length"] = Buffer.byteLength(body);
+  }
+  var req = lib.request({
+    hostname: parsed.hostname,
+    port: parsed.port,
+    path: parsed.path,
+    method: this._method,
+    headers: headers,
+    timeout: this.timeout
+  }, function (res) {
+    var chunks = [];
+    res.on("data", function (c) { chunks.push(c); });
+    res.on("end", function () {
+      var raw = Buffer.concat(chunks);
+      var enc = String(res.headers["content-encoding"] || "").toLowerCase();
+      if (enc === "gzip") {
+        raw = zlib.gunzipSync(raw);
+      } else if (enc === "deflate") {
+        raw = zlib.inflateSync(raw);
+      }
+      self.status = res.statusCode;
+      if (self.responseType === "arraybuffer") {
+        self.response = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+      } else {
+        self.responseText = raw.toString("utf8");
+        self.response = self.responseText;
+      }
+      self.readyState = 4;
+      if (self.onreadystatechange) self.onreadystatechange();
+    });
+  });
+  req.on("timeout", function () {
+    req.destroy();
+    if (self.ontimeout) self.ontimeout();
+  });
+  req.on("error", function () {
+    if (self.onerror) self.onerror();
+  });
+  if (body) req.write(body);
+  req.end();
+};
+
+var mapData = require("../src/pkjs/map_data");
+var transit = require("../src/pkjs/transit_api");
+var dests = require("../src/pkjs/destinations");
+var configPage = require("../src/pkjs/config_page");
+
+function readI16(buf, off) {
+  var v = buf[off] | (buf[off + 1] << 8);
+  return (v & 0x8000) ? (v - 0x10000) : v;
+}
+
+console.log("=== 1. Unit Tests ===");
+
+// Ireland DST tests (2026: DST Mar 29 01:00Z -> Oct 25 01:00Z)
+assert.strictEqual(transit.formatDublinClock("2026-12-06T23:15:00Z"), "23:15", "Winter GMT");
+assert.strictEqual(transit.formatDublinClock("2026-07-15T14:30:00Z"), "15:30", "Summer IST +1h");
+assert.strictEqual(transit.formatDublinClock("2026-03-29T00:45:00Z"), "00:45", "Before Mar DST");
+assert.strictEqual(transit.formatDublinClock("2026-03-29T01:15:00Z"), "02:15", "After Mar DST");
+
+// Polyline precision 6 decode test (Dublin sample)
+var poly = mapData.decodePolyline("mhcwdBbp~|Ju@V", 6);
+assert(poly.length >= 2, "Polyline decoded >= 2 points");
+assert(poly[0].lat > 53.0 && poly[0].lat < 54.0, "Dublin latitude range");
+assert(poly[0].lon < -6.0 && poly[0].lon > -7.0, "Dublin longitude range");
+
+// Binary packers round-trip matching comms.c
+var stopBlobs = mapData.packMapStopsBlob([
+  { name: "O'Connell St", lat: 53.3508, lon: -6.2603, mode: 0, etaMins: 3, nearbyIdx: 0 },
+  { name: "Tara Street", lat: 53.3470, lon: -6.2542, mode: 1, etaMins: 0, nearbyIdx: 1 }
+], 53.3498, -6.2603);
+assert.strictEqual(stopBlobs.length, 1);
+var sb = stopBlobs[0];
+assert.strictEqual(sb[0], 2, "2 stops packed");
+var dx0 = readI16(sb, 1);
+var dy0 = readI16(sb, 3);
+assert(Math.abs(dx0) < 5 && dy0 > 90 && dy0 < 130, "Stop 0 dy ~ 111m North");
+assert.strictEqual(sb[5], 0, "Stop 0 mode bus");
+assert.strictEqual(sb[6], 3, "Stop 0 eta 3m");
+assert.strictEqual(sb[7], 0, "Stop 0 nearbyIdx 0");
+
+var vehBlobs = mapData.packVehiclesBlob([
+  { lat: 53.3480, lon: -6.2580, mode: 0, heading: 180, delayMin: 2, isLive: true, route: "39A", dest: "Ongar" }
+], 53.3498, -6.2603);
+assert.strictEqual(vehBlobs[0][0], 1, "1 vehicle packed");
+assert.strictEqual(vehBlobs[0][6], 90, "heading 180/2 = 90");
+
+var roadBlobs = mapData.packRoadsChunks([
+  { kind: 3, pts: [{ lat: 53.347, lon: -6.265 }, { lat: 53.347, lon: -6.255 }] }
+], 53.3498, -6.2603);
+assert.strictEqual(roadBlobs[0][0], 1, "1 road poly");
+assert.strictEqual(roadBlobs[0][1], 3, "kind WATER");
+assert.strictEqual(roadBlobs[0][2], 2, "2 vertices");
+
+// Destinations & config URL
+var dlist = dests.getDestinationsWithDistance(53.3498, -6.2603);
+assert(dlist.length >= 3, "Default Dublin destinations present");
+var cfgUrl = configPage.buildConfigUrl(dlist, dests.getSettings());
+assert(cfgUrl.indexOf("data:text/html;charset=utf-8,") === 0, "Config data URL valid");
+
+console.log("Unit tests passed!");
+console.log("=== 2. Live Irish API Integration Tests ===");
+
+var pending = 5;
+function doneOne(label) {
+  console.log("[PASS]", label);
+  pending--;
+  if (pending === 0) {
+    console.log("ALL SMOKE TESTS PASSED!");
+    process.exit(0);
+  }
+}
+
+// A. Dublin Nearby Stops + Stop Detail
+transit.fetchNearbyStops(53.3498, -6.2603, 900, function (err, res) {
+  assert(!err && res, "Dublin nearby error: " + err);
+  assert(res.nearby.length >= 4, "Expected >=4 Dublin nearby stops, got " + res.nearby.length);
+  for (var i = 1; i < res.nearby.length; i++) {
+    assert(res.nearby[i].distanceM >= res.nearby[i - 1].distanceM, "Strictly proximity-sorted");
+  }
+  console.log("  Dublin top 3:", res.nearby.slice(0, 3).map(function (s) {
+    return s.stopName + " (" + s.distanceM + "m, " + s.route + " in " + s.etaMins + "m)";
+  }));
+
+  var first = res.nearby[0];
+  transit.fetchStopDetail(first.stopId, first.lat, first.lon, first.stopName, 53.3498, -6.2603,
+    function (dErr, det) {
+      assert(!dErr && det, "Stop detail error: " + dErr);
+      assert(det.stopName.length > 0, "Stop detail has name");
+      console.log("  Stop detail:", det.stopName, det.subtitle, "departures:", det.items.length);
+      doneOne("Dublin Nearby + Stop Detail");
+    });
+});
+
+// B. Cork Nearby Stops (all-Ireland coverage check)
+transit.fetchNearbyStops(51.8985, -8.4756, 900, function (err, res) {
+  assert(!err && res, "Cork nearby error: " + err);
+  assert(res.nearby.length >= 3, "Expected >=3 Cork nearby stops, got " + res.nearby.length);
+  console.log("  Cork top 2:", res.nearby.slice(0, 2).map(function (s) {
+    return s.stopName + " (" + s.distanceM + "m)";
+  }));
+  doneOne("Cork Nearby Stops");
+});
+
+// C. Public Transport Directions (O'Connell St -> Heuston Station)
+transit.fetchDirections(53.3498, -6.2603, 53.3464, -6.2925, 0, function (err, dir) {
+  assert(!err && dir, "Directions error: " + err);
+  assert(dir.legs.length >= 1, "At least 1 leg");
+  assert(dir.routePts.length >= 2, "Route polyline decoded");
+  console.log("  Directions:", dir.totalMin + "m", dir.timeRange, "legs:", dir.legs.length,
+              "poly pts:", dir.routePts.length);
+  doneOne("Dublin Public Transport Directions");
+});
+
+// D. Live Vehicles (Bustimes + Irish Rail)
+transit.fetchLiveVehicles(53.3498, -6.2603, 1500, "", function (err, vehs) {
+  assert(!err && Array.isArray(vehs), "Live vehicles error: " + err);
+  console.log("  Live vehicles near Dublin center:", vehs.length,
+              vehs.slice(0, 3).map(function (v) { return v.route + "->" + v.dest; }));
+  doneOne("Live Vehicles (Bustimes + Irish Rail)");
+});
+
+// E. Overpass Roads & River Liffey
+mapData.fetchMapRoads(53.3498, -6.2603, 750, function (err, polys) {
+  assert(!err && Array.isArray(polys), "Map roads error: " + err);
+  assert(polys.length >= 5, "Expected >=5 road/water ways in Dublin, got " + polys.length);
+  var chunks = mapData.packRoadsChunks(polys, 53.3498, -6.2603);
+  assert(chunks.length >= 1 && chunks[0].length <= 420, "Road chunks packed under AppMessage budget");
+  console.log("  Overpass ways:", polys.length, "chunks:", chunks.length, "bytes0:", chunks[0].length);
+  doneOne("Overpass Vector Map Geometry");
+});

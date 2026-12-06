@@ -1,0 +1,89 @@
+# TFI Transit — Pebble Time 2 Watchapp
+
+A modern **Pebble C + PebbleKit JS** public transport companion crafted specifically for **Pebble Time 2 (`emery`, 200×228 64-color touchscreen)** with graceful support for **Pebble Time / Time Steel (`basalt`)**, built in the iconic flat, high-contrast PebbleOS design language for public transport across **all of Ireland**.
+
+---
+
+## Features
+
+- **Landing View (Top ⅓ Map + Bottom ⅔ Nearby List)**
+  - Crisp 64-color vector map centered on your live GPS location (rivers, canals, major/minor roads, DART/railways, Luas tram tracks, bus/rail/tram stops, and live moving vehicles).
+  - Proximity-ordered list of nearby bus, Luas, and train stops showing route badges, distances, headsigns, live status dots, countdowns (`DUE`, `3m`), and exact `HH:MM` Dublin local clock ETAs.
+- **Saved Destinations & Public Transport Directions (`UP` from Landing)**
+  - Slides Saved Destinations into the top ⅔ of the screen while smoothly moving the map to the bottom ⅓.
+  - Press `SELECT` on any destination to plan real-time multimodal public transport directions across Ireland (Walk, Dublin Bus, Go-Ahead Ireland, Bus Éireann, Luas, DART, Irish Rail) with a Pebble Timeline leg breakdown and a pushable **Route Map** (`SELECT`).
+  - Hold `SELECT` on the Directions screen to cycle between alternative route itineraries.
+  - Manage and search for any station, street, or stop in Ireland via the Pebble mobile **Settings** page (`config_page.js`), or save your current stop/location directly from the watch.
+- **Nearby Stop Selection & Full ETA Timetable (`DOWN` from Landing)**
+  - Highlights nearby stops one by one while centering and halo-ringing the stop on the top ⅓ map.
+  - Press `SELECT` to open the full **Stop Detail** window with up to 10 upcoming departures, delay indicators (`LIVE +2m`, `LIVE On time`, `Scheduled`, `CANCELLED`), and expandable inline origin/trip details.
+- **Expanded Interactive Touch Map (`SELECT` from Landing)**
+  - Expands the map smoothly to fill the full `200×228` Pebble Time 2 screen.
+  - **Touch pan & tap** (`TouchService` on `emery`): drag smoothly around Ireland (auto-fetching new streets, stops, and live vehicles as you pan), and tap any stop or live bus/train marker to inspect its live callout card.
+  - Press `SELECT` on a tapped stop to jump straight to its full ETA timetable, or `UP` / `DOWN` to zoom between street (`100m`) and district (`1km`) scales.
+
+---
+
+## Pebble Time 2 Controls
+
+| Screen | `UP` | `SELECT` (Center) | `DOWN` | `BACK` | Touch (`emery`) |
+|---|---|---|---|---|---|
+| **Landing** | Open Saved Destinations (top ⅔) | Expand Full-Screen Interactive Map | Highlight & scroll Nearby List | Exit app | — |
+| **Nearby List** | Previous stop / back to Landing | Open Stop Detail (Full ETAs) | Next nearby stop | Return to Landing | — |
+| **Saved Destinations** | Previous destination | Get Transit Directions (or Save Location) | Next destination / back to Landing | Return to Landing | — |
+| **Full Interactive Map** | Zoom In | Open tapped Stop ETAs / Re-center on GPS | Zoom Out | Return to Landing | Drag to pan · Tap pin for live info |
+| **Stop Detail** | Scroll up | Toggle inline origin & schedule info / Save Dest | Scroll down | Back | — |
+| **Directions** | Scroll legs up | Open Full-Screen Route Map *(Hold: next option)* | Scroll legs down | Back | Drag & tap on Route Map |
+
+---
+
+## Architecture
+
+- **Watch App (`src/c/`)**:
+  - `main.c`: App lifecycle and AppMessage update routing.
+  - `model.h` / `model.c`: Compact static `AppState`, `Persist` storage for saved destinations, Ireland fixed-point coordinate projection, and semantic transit colors.
+  - `comms.h` / `comms.c`: Queued AppMessage transport and bounds-checked binary blob deserialization.
+  - `map_layer.h` / `map_layer.c`: Custom Pebble `Layer` rendering rivers/roads/rail/tramways, route polylines, stops, live vehicle markers with directional headings & de-cluttered badges, and HUD overlays.
+  - `main_window.h` / `main_window.c`: 4-mode animated layout state machine (`PropertyAnimation`) and `TouchService` pan/tap handler (`#ifdef PBL_TOUCH`).
+  - `detail_window.h` / `detail_window.c`: Full stop departure schedule and inline details.
+  - `directions_window.h` / `directions_window.c`: Pebble Timeline leg list and touch-pannable Route Map sub-window.
+- **Phone Companion (`src/pkjs/`)**:
+  - `index.js`: Geolocation (with Ireland bounding check & Dublin fallback for emulators), FIFO AppMessage queue, and request routing.
+  - `transit_api.js`: Transitous v5 GTFS-RT stops/stoptimes/journey planner, Bustimes.org live Ireland buses, Iarnród Éireann live trains, optional NTA GTFS-R v2 vehicle overlay, and pure-JS `Europe/Dublin` GMT/IST DST clock formatting.
+  - `map_data.js`: Pure-ES5 OpenFreeMap MVT (`.pbf`) vector tile protobuf decoder (`transportation`, `waterway`, `water`), Douglas-Peucker simplifier, polyline decoder, and Pebble binary packers.
+  - `destinations.js` / `config_page.js`: Persistent saved destinations, Ireland-wide geocode search, city presets, and optional NTA API key settings UI.
+
+---
+
+## Building & Running
+
+### Prerequisites
+- [Pebble SDK & `pebble-tool`](https://developer.repebble.com/sdk/) (`SDK 4.44+`)
+- Node.js 18+ (for `tests/pkjs_smoke_test.js`)
+
+### Build `.pbw`
+```bash
+pebble build
+```
+
+### Run Tests (Unit + Live Ireland API Integration)
+```bash
+node tests/pkjs_smoke_test.js
+```
+
+### Run on Pebble Time 2 Emulator
+```bash
+pebble install --emulator emery --vnc
+pebble emu-set-location --emulator emery --vnc 53.3498 -6.2603   # Dublin
+# Or test Cork / Galway / Limerick:
+# pebble emu-set-location --emulator emery --vnc 51.8985 -8.4756 # Cork
+```
+
+---
+
+## Open Data Attributions
+
+- **Public Transport Schedules, Stops & Routing**: [Transitous](https://transitous.org/sources/) (MOTIS 2 API) aggregating NTA / Transport for Ireland GTFS & GTFS-Realtime feeds.
+- **Live Rail Positions**: [Iarnród Éireann (Irish Rail) Realtime API](https://api.irishrail.ie/realtime/).
+- **Live Bus Positions**: [bustimes.org](https://bustimes.org/data) & optional [NTA Developer Portal](https://developer.nationaltransport.ie/) GTFS-R v2 API.
+- **Streets, Waterways & Rail Geometry**: [OpenFreeMap](https://openfreemap.org/) & © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
