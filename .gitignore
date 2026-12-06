@@ -1,6 +1,7 @@
 build/
 node_modules/
 *.pbw
+!releases/*.pbw
 .waf*
 .lock-waf*
 *.pyc
