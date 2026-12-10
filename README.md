@@ -7,8 +7,8 @@ A modern **Pebble C + PebbleKit JS** public transport companion crafted specific
 ## Features
 
 - **Landing View (Top ⅓ Map + Bottom ⅔ Nearby List)**
-  - Crisp 64-color vector map centered on your live GPS location (rivers, canals, major/minor roads, DART/railways, Luas tram tracks, bus/rail/tram stops, and live moving vehicles).
-  - Proximity-ordered list of nearby bus, Luas, and train stops showing route badges, distances, headsigns, live status dots, countdowns (`DUE`, `3m`), and exact `HH:MM` Dublin local clock ETAs.
+  - Crisp 64-color vector map centered on your live GPS location (rivers, canals, major/minor roads, DART/railways, Luas tram tracks, bus/rail/tram stops, and live moving vehicles), with floating clock and scrolling city/town name HUD pills (moving cleanly to the bottom edge when viewing Saved Destinations).
+  - Proximity-ordered list of nearby bus, Luas, and train stops featuring large route badges, stop names, headsigns, and real countdown minutes (`DUE now`, `6 min` — colored red when delayed), while showing your distance to any highlighted or tapped stop directly on the map.
 - **Saved Destinations & Public Transport Directions (`UP` from Landing)**
   - Slides Saved Destinations into the top ⅔ of the screen while smoothly moving the map to the bottom ⅓.
   - Press `SELECT` on any destination to plan real-time multimodal public transport directions across Ireland (Walk, Dublin Bus, Go-Ahead Ireland, Bus Éireann, Luas, DART, Irish Rail) with a Pebble Timeline leg breakdown and a pushable **Route Map** (`SELECT`).

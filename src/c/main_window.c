@@ -45,7 +45,7 @@ static int16_t list_header_h(GRect bounds) {
 }
 
 static int16_t nearby_row_h(GRect bounds) {
-  return (bounds.size.w >= 180) ? 43 : 32;
+  return (bounds.size.w >= 180) ? 48 : 36;
 }
 
 static int16_t dest_row_h(GRect bounds) {
@@ -55,9 +55,8 @@ static int16_t dest_row_h(GRect bounds) {
 static void ensure_nearby_visible(void) {
   if (!s_nearby_layer) return;
   GRect b = layer_get_bounds(s_nearby_layer);
-  int16_t hh = list_header_h(b);
   int16_t rh = nearby_row_h(b);
-  int16_t view_h = b.size.h - hh;
+  int16_t view_h = b.size.h;
   if (view_h <= 0) return;
   int16_t top = s_nearby_idx * rh;
   int16_t bot = top + rh;
@@ -276,8 +275,8 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
   GFont f14 = fonts_get_system_font(FONT_KEY_GOTHIC_14);
   GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   GFont f18b = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GFont f24b = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
 
-  int16_t hh = list_header_h(bounds);
   int16_t rh = nearby_row_h(bounds);
   bool wide = (bounds.size.w >= 180);
 
@@ -285,128 +284,150 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
-  // List rows (drawn before header so scrolled items clip under header cleanly)
-  int16_t y = hh - s_nearby_scroll_y;
+  int16_t y = -s_nearby_scroll_y;
   if (st->nearby_count == 0) {
     graphics_context_set_text_color(ctx, GColorDarkGray);
     const char *msg = st->nearby_loading ? "Finding nearest Irish transit stops..."
                                          : (st->status_msg[0] ? st->status_msg : "No stops nearby");
     graphics_draw_text(ctx, msg, f14b,
-                       GRect(10, hh + 24, bounds.size.w - 20, 48),
+                       GRect(10, bounds.size.h / 2 - 34, bounds.size.w - 20, 44),
                        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
     graphics_draw_text(ctx, "Hold SEL to refresh · UP Destinations", f14,
-                       GRect(10, hh + 76, bounds.size.w - 20, 34),
+                       GRect(10, bounds.size.h / 2 + 12, bounds.size.w - 20, 34),
                        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-  } else {
-    for (uint8_t i = 0; i < st->nearby_count; i++) {
-      if (y + rh > hh && y < bounds.size.h) {
-        const NearbyItem *it = &st->nearby[i];
-        bool selected = (list_focused && (int16_t)i == s_nearby_idx);
-        GColor mcol = model_mode_color(it->mode);
+    return;
+  }
 
-        if (selected) {
-          graphics_context_set_fill_color(ctx, GColorBlack);
-          graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, rh), 0, GCornerNone);
-          graphics_context_set_fill_color(ctx, mcol);
-          graphics_fill_rect(ctx, GRect(0, y, 4, rh), 0, GCornerNone);
-        } else {
-          graphics_context_set_fill_color(ctx, GColorLightGray);
-          graphics_fill_rect(ctx, GRect(0, y + rh - 1, bounds.size.w, 1), 0, GCornerNone);
-        }
+  for (uint8_t i = 0; i < st->nearby_count; i++) {
+    if (y + rh > 0 && y < bounds.size.h) {
+      const NearbyItem *it = &st->nearby[i];
+      bool selected = (list_focused && (int16_t)i == s_nearby_idx);
+      GColor mcol = model_mode_color(it->mode);
 
-        // Route pill on left
-        int16_t pill_w = wide ? 38 : 30;
-        int16_t pill_h = wide ? 20 : 16;
-        GRect pill = GRect(6, y + 5, pill_w, pill_h);
+      if (selected) {
+        graphics_context_set_fill_color(ctx, GColorBlack);
+        graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, rh), 0, GCornerNone);
         graphics_context_set_fill_color(ctx, mcol);
-        graphics_fill_rect(ctx, pill, 3, GCornersAll);
-        graphics_context_set_text_color(ctx, GColorWhite);
-        const char *badge = it->route[0] ? it->route : model_mode_short(it->mode);
-        graphics_draw_text(ctx, badge, f14b,
-                           GRect(pill.origin.x + 1, pill.origin.y + (wide ? 1 : -1), pill_w - 2, 18),
-                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-
-        // Distance under pill
-        char dist_s[10];
-        model_format_distance(it->distance_m, dist_s, sizeof(dist_s));
-        graphics_context_set_text_color(ctx, selected ? GColorChromeYellow : GColorDarkGray);
-        graphics_draw_text(ctx, dist_s, f14,
-                           GRect(4, y + pill_h + 5, pill_w + 4, 14),
-                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-
-        // ETA right column
-        int16_t eta_w = wide ? 42 : 34;
-        char eta_s[10];
-        model_format_eta(it->eta_mins, it->cancelled, eta_s, sizeof(eta_s));
-        GColor eta_col = it->cancelled
-                             ? GColorRed
-                             : (selected
-                                    ? (it->eta_mins == 0 ? GColorChromeYellow : GColorMintGreen)
-                                    : (it->eta_mins == 0 ? GColorRed : GColorBlack));
-        graphics_context_set_text_color(ctx, eta_col);
-        graphics_draw_text(ctx, eta_s, f18b,
-                           GRect(bounds.size.w - eta_w - 5, y + 2, eta_w, 22),
-                           GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
-
-        // Clock ETA + live dot bottom-right
-        if (it->eta_clock[0]) {
-          graphics_context_set_text_color(ctx, selected ? GColorLightGray : GColorDarkGray);
-          graphics_draw_text(ctx, it->eta_clock, f14,
-                             GRect(bounds.size.w - eta_w - 5, y + (wide ? 23 : 16), eta_w, 14),
-                             GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
-        }
-        if (it->is_live) {
-          graphics_context_set_fill_color(ctx, selected ? GColorMintGreen : GColorJaegerGreen);
-          graphics_fill_circle(ctx, GPoint(bounds.size.w - eta_w - 7, y + 12), 2);
-        }
-
-        // Stop Name & Headsign center column
-        int16_t tx = 6 + pill_w + 5;
-        int16_t tw = bounds.size.w - tx - eta_w - 11;
-        graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
-        graphics_draw_text(ctx, it->stop_name, wide ? f18b : f14b,
-                           GRect(tx, y + 2, tw, wide ? 21 : 16),
-                           GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
-        char sub[34];
-        if (it->headsign[0]) {
-          snprintf(sub, sizeof(sub), "-> %s", it->headsign);
-        } else {
-          snprintf(sub, sizeof(sub), "%s · %s", model_mode_short(it->mode),
-                   it->stop_code[0] ? it->stop_code : "Tap for ETAs");
-        }
-        graphics_context_set_text_color(ctx, selected ? GColorMintGreen : GColorDarkGray);
-        graphics_draw_text(ctx, sub, f14,
-                           GRect(tx, y + (wide ? 23 : 16), tw, 15),
-                           GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+        graphics_fill_rect(ctx, GRect(0, y, 4, rh), 0, GCornerNone);
+      } else {
+        graphics_context_set_fill_color(ctx, GColorLightGray);
+        graphics_fill_rect(ctx, GRect(0, y + rh - 1, bounds.size.w, 1), 0, GCornerNone);
       }
-      y += rh;
+
+      // Large route badge on left (no distance below)
+      int16_t pill_w = wide ? 50 : 36;
+      int16_t pill_h = wide ? 34 : 26;
+      GRect pill = GRect(wide ? 6 : 4, y + (rh - pill_h) / 2, pill_w, pill_h);
+      graphics_context_set_fill_color(ctx, mcol);
+      graphics_fill_rect(ctx, pill, 4, GCornersAll);
+      graphics_context_set_text_color(ctx, GColorWhite);
+
+      const char *badge = it->route[0] ? it->route : model_mode_short(it->mode);
+      size_t blen = strlen(badge);
+      GFont badge_font = f14b;
+      int16_t badge_y_off = wide ? 8 : 5;
+      if (wide) {
+        if (blen <= 3) {
+          badge_font = f24b;
+          badge_y_off = 1;
+        } else if (blen == 4) {
+          badge_font = f18b;
+          badge_y_off = 5;
+        }
+      } else {
+        if (blen <= 3) {
+          badge_font = f18b;
+          badge_y_off = 2;
+        }
+      }
+      graphics_draw_text(ctx, badge, badge_font,
+                         GRect(pill.origin.x + 1, pill.origin.y + badge_y_off,
+                               pill_w - 2, pill_h),
+                         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+      // Minutes-until-arrival right column (no clock hour, no "+Nm" delay text; red if delayed)
+      int16_t eta_w = wide ? 46 : 36;
+      int16_t eta_x = bounds.size.w - eta_w - 4;
+      bool delayed = (it->delay_min > 0);
+      GColor eta_col;
+      if (it->cancelled || delayed) {
+        eta_col = GColorRed;
+      } else if (it->eta_mins == 0) {
+        eta_col = selected ? GColorMintGreen : GColorJaegerGreen;
+      } else {
+        eta_col = selected ? GColorWhite : GColorBlack;
+      }
+      GColor unit_col = (it->cancelled || delayed)
+                            ? GColorRed
+                            : (selected ? GColorLightGray : GColorDarkGray);
+
+      if (it->cancelled) {
+        graphics_context_set_text_color(ctx, GColorRed);
+        graphics_draw_text(ctx, "CANC", f18b,
+                           GRect(eta_x, y + (rh - 22) / 2, eta_w, 22),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+      } else if (it->eta_mins < 0) {
+        graphics_context_set_text_color(ctx, eta_col);
+        graphics_draw_text(ctx, "--", wide ? f24b : f18b,
+                           GRect(eta_x, y + (rh - 26) / 2, eta_w, 26),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+      } else if (it->eta_mins == 0) {
+        graphics_context_set_text_color(ctx, eta_col);
+        graphics_draw_text(ctx, "DUE", f18b,
+                           GRect(eta_x, y + (wide ? 5 : 2), eta_w, 20),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+        graphics_draw_text(ctx, "now", f14b,
+                           GRect(eta_x, y + (wide ? 26 : 18), eta_w, 16),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+      } else if (it->eta_mins < 60) {
+        char min_num[8];
+        snprintf(min_num, sizeof(min_num), "%d", (int)it->eta_mins);
+        graphics_context_set_text_color(ctx, eta_col);
+        graphics_draw_text(ctx, min_num, wide ? f24b : f18b,
+                           GRect(eta_x, y + (wide ? 1 : 0), eta_w, 26),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+        graphics_context_set_text_color(ctx, unit_col);
+        graphics_draw_text(ctx, "min", f14b,
+                           GRect(eta_x, y + (wide ? 27 : 18), eta_w, 16),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+      } else {
+        char hr_buf[10];
+        snprintf(hr_buf, sizeof(hr_buf), "%dh%02d",
+                 (int)(it->eta_mins / 60), (int)(it->eta_mins % 60));
+        graphics_context_set_text_color(ctx, eta_col);
+        graphics_draw_text(ctx, hr_buf, f18b,
+                           GRect(eta_x, y + (rh - 22) / 2, eta_w, 22),
+                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+      }
+
+      if (it->is_live && !it->cancelled && it->eta_mins >= 0) {
+        GColor dot_col = delayed ? GColorRed : (selected ? GColorMintGreen : GColorJaegerGreen);
+        graphics_context_set_fill_color(ctx, dot_col);
+        graphics_fill_circle(ctx, GPoint(eta_x + 4, y + (wide ? 35 : 26)), 2);
+      }
+
+      // Stop Name & Headsign center column
+      int16_t tx = (wide ? 62 : 44);
+      int16_t tw = eta_x - tx - 2;
+      graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
+      graphics_draw_text(ctx, it->stop_name, wide ? f18b : f14b,
+                         GRect(tx, y + (wide ? 5 : 2), tw, wide ? 22 : 16),
+                         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+      char sub[34];
+      if (it->headsign[0]) {
+        snprintf(sub, sizeof(sub), "-> %s", it->headsign);
+      } else {
+        snprintf(sub, sizeof(sub), "%s · %s", model_mode_short(it->mode),
+                 it->stop_code[0] ? it->stop_code : "Tap for ETAs");
+      }
+      graphics_context_set_text_color(ctx, selected ? GColorMintGreen : GColorDarkGray);
+      graphics_draw_text(ctx, sub, f14,
+                         GRect(tx, y + (wide ? 26 : 18), tw, 15),
+                         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
     }
+    y += rh;
   }
-
-  // Section header bar (drawn over top of list area)
-  GColor hdr_col = list_focused ? GColorBlack : GColorDarkGreen;
-  graphics_context_set_fill_color(ctx, hdr_col);
-  graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, hh), 0, GCornerNone);
-
-  char hdr_left[38];
-  snprintf(hdr_left, sizeof(hdr_left), "NEARBY · %s", st->area_name);
-  graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, hdr_left, f14b, GRect(6, 2, bounds.size.w - 60, hh - 2),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
-  char hdr_right[16];
-  if (list_focused && st->nearby_count > 0) {
-    snprintf(hdr_right, sizeof(hdr_right), "%d/%u", (int)(s_nearby_idx + 1),
-             (unsigned)st->nearby_count);
-  } else if (st->nearby_loading) {
-    snprintf(hdr_right, sizeof(hdr_right), "SYNC...");
-  } else {
-    snprintf(hdr_right, sizeof(hdr_right), "v LIST");
-  }
-  graphics_context_set_text_color(ctx, GColorMintGreen);
-  graphics_draw_text(ctx, hdr_right, f14b, GRect(bounds.size.w - 58, 2, 52, hh - 2),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
 }
 
 static void draw_dest_icon(GContext *ctx, uint8_t cat, GRect box, bool selected) {
@@ -679,6 +700,7 @@ static void window_load(Window *window) {
 static void window_appear(Window *window) {
   s_window_visible = true;
   update_touch_subscription();
+  map_layer_set_active(s_map_layer, true);
   if (s_mode == MODE_FULL_MAP && !s_vehicle_timer) {
     s_vehicle_timer = app_timer_register(25000, vehicle_refresh_timer_cb, NULL);
   }
@@ -687,6 +709,7 @@ static void window_appear(Window *window) {
 static void window_disappear(Window *window) {
   s_window_visible = false;
   update_touch_subscription();
+  map_layer_set_active(s_map_layer, false);
   if (s_vehicle_timer) {
     app_timer_cancel(s_vehicle_timer);
     s_vehicle_timer = NULL;
@@ -742,8 +765,11 @@ void main_window_deinit(void) {
 
 void main_window_on_data(uint32_t flags) {
   AppState *st = model_get();
-  if ((flags & UPDATE_LOCATION) && s_map_layer && s_mode != MODE_FULL_MAP) {
-    map_layer_center_on_user(s_map_layer);
+  if ((flags & UPDATE_LOCATION) && s_map_layer) {
+    if (s_mode != MODE_FULL_MAP) {
+      map_layer_center_on_user(s_map_layer);
+    }
+    map_layer_refresh_hud(s_map_layer);
   }
   if ((flags & UPDATE_NEARBY) && s_nearby_layer) {
     if (s_nearby_idx >= (int16_t)st->nearby_count && st->nearby_count > 0) {
@@ -751,6 +777,9 @@ void main_window_on_data(uint32_t flags) {
     }
     ensure_nearby_visible();
     layer_mark_dirty(s_nearby_layer);
+    if (s_map_layer) {
+      map_layer_refresh_hud(s_map_layer);
+    }
   }
   if ((flags & UPDATE_DESTINATIONS) && s_dest_layer) {
     if (s_dest_idx > (int16_t)st->dest_count) {

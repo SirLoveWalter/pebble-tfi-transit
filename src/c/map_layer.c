@@ -20,6 +20,8 @@ static const uint16_t k_zoom_bar_meters[] = {
 
 #define MAX_ZOOM_EXPLORE 3
 #define MAX_ZOOM_ROUTE   4
+#define MARQUEE_STEP_MS  140
+#define MARQUEE_PAUSE_TICKS 10
 
 typedef struct {
   MapLayerMode mode;
@@ -30,10 +32,204 @@ typedef struct {
   int16_t highlighted_nearby_idx;
   int16_t highlighted_dest_idx;
   MapSelection selection;
+
+  // Floating city/distance pill & horizontal marquee scroll state
+  Layer *badge_text_layer;
+  AppTimer *marquee_timer;
+  char badge_text[32];
+  GColor badge_fill;
+  GColor badge_border;
+  GColor badge_fg;
+  GRect badge_pill_rect;
+  int16_t badge_text_w;
+  int16_t badge_inner_w;
+  int16_t marquee_px;
+  int16_t marquee_max_px;
+  int8_t marquee_dir;
+  uint8_t marquee_pause;
+  bool is_active;
 } MapLayerData;
 
 static MapLayerData *get_data(MapLayer *layer) {
   return (MapLayerData *)layer_get_data(layer);
+}
+
+static uint16_t isqrt32(uint32_t n) {
+  uint32_t x = n;
+  uint32_t y = (x + 1) >> 1;
+  while (y < x) {
+    x = y;
+    y = (x + n / x) >> 1;
+  }
+  return (uint16_t)x;
+}
+
+static void marquee_timer_cb(void *ctx) {
+  MapLayer *map_layer = (MapLayer *)ctx;
+  MapLayerData *data = get_data(map_layer);
+  data->marquee_timer = NULL;
+
+  if (!data->is_active || data->marquee_max_px <= 0) {
+    return;
+  }
+
+  if (data->marquee_pause > 0) {
+    data->marquee_pause--;
+  } else {
+    data->marquee_px += data->marquee_dir;
+    if (data->marquee_px >= data->marquee_max_px) {
+      data->marquee_px = data->marquee_max_px;
+      data->marquee_dir = -1;
+      data->marquee_pause = MARQUEE_PAUSE_TICKS;
+    } else if (data->marquee_px <= 0) {
+      data->marquee_px = 0;
+      data->marquee_dir = 1;
+      data->marquee_pause = MARQUEE_PAUSE_TICKS;
+    }
+    if (data->badge_text_layer) {
+      layer_mark_dirty(data->badge_text_layer);
+    }
+  }
+
+  data->marquee_timer = app_timer_register(MARQUEE_STEP_MS, marquee_timer_cb, map_layer);
+}
+
+static void sync_marquee_timer(MapLayer *map_layer) {
+  MapLayerData *data = get_data(map_layer);
+  if (data->marquee_timer) {
+    app_timer_cancel(data->marquee_timer);
+    data->marquee_timer = NULL;
+  }
+  if (data->is_active && data->marquee_max_px > 0) {
+    data->marquee_timer = app_timer_register(MARQUEE_STEP_MS, marquee_timer_cb, map_layer);
+  }
+}
+
+static void update_badge_layout(MapLayer *map_layer) {
+  MapLayerData *data = get_data(map_layer);
+  AppState *st = model_get();
+  GRect bounds = layer_get_bounds(map_layer);
+  GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+
+  char new_text[32];
+  GColor fill = GColorJaegerGreen;
+  GColor border = GColorDarkGreen;
+  GColor fg = GColorWhite;
+
+  if (data->mode == MAP_MODE_TOP_PASSIVE &&
+      data->highlighted_nearby_idx >= 0 &&
+      data->highlighted_nearby_idx < (int16_t)st->nearby_count) {
+    model_format_distance(st->nearby[data->highlighted_nearby_idx].distance_m,
+                          new_text, sizeof(new_text));
+    fill = GColorBlack;
+    border = GColorOrange;
+    fg = GColorChromeYellow;
+  } else if (data->mode == MAP_MODE_FULL_EXPLORE &&
+             data->selection.has_selection &&
+             !data->selection.is_vehicle &&
+             data->selection.index >= 0 &&
+             data->selection.index < (int16_t)st->map_stop_count) {
+    const MapStop *ms = &st->map_stops[data->selection.index];
+    int16_t udx = 0, udy = 0;
+    model_latlon_to_meters(st->user_lat_e5, st->user_lon_e5,
+                           st->map_origin_lat_e5, st->map_origin_lon_e5,
+                           &udx, &udy);
+    int32_t ddx = (int32_t)ms->dx_m - (int32_t)udx;
+    int32_t ddy = (int32_t)ms->dy_m - (int32_t)udy;
+    uint16_t dist_m = isqrt32((uint32_t)(ddx * ddx + ddy * ddy));
+    model_format_distance(dist_m, new_text, sizeof(new_text));
+    fill = GColorBlack;
+    border = GColorOrange;
+    fg = GColorChromeYellow;
+  } else {
+    snprintf(new_text, sizeof(new_text), "%s",
+             st->area_name[0] ? st->area_name : "Ireland");
+  }
+
+  bool text_changed = (strcmp(data->badge_text, new_text) != 0);
+  if (text_changed) {
+    snprintf(data->badge_text, sizeof(data->badge_text), "%s", new_text);
+  }
+  data->badge_fill = fill;
+  data->badge_border = border;
+  data->badge_fg = fg;
+
+  GSize full_sz = graphics_text_layout_get_content_size(
+      data->badge_text, f14b, GRect(0, 0, 400, 20),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  int16_t text_w = full_sz.w;
+  if (text_w < 12) text_w = 12;
+
+  size_t len = strlen(data->badge_text);
+  int16_t max_inner_w = (bounds.size.w >= 180) ? 70 : 58;
+  int16_t inner_w = text_w + 2;
+  if (len > 10) {
+    char cap_buf[11];
+    memcpy(cap_buf, data->badge_text, 10);
+    cap_buf[10] = '\0';
+    GSize cap_sz = graphics_text_layout_get_content_size(
+        cap_buf, f14b, GRect(0, 0, 400, 20),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+    if (cap_sz.w < inner_w) {
+      inner_w = cap_sz.w;
+    }
+  }
+  if (inner_w > max_inner_w) inner_w = max_inner_w;
+
+  int16_t pill_w = inner_w + 8;
+  if (pill_w < 42) pill_w = 42;
+  if (pill_w > max_inner_w + 8) pill_w = max_inner_w + 8;
+  inner_w = pill_w - 8;
+
+  int16_t pill_y = (data->mode == MAP_MODE_BOTTOM_PASSIVE) ? (bounds.size.h - 19) : 3;
+  if (pill_y < 3) pill_y = 3;
+
+  data->badge_pill_rect = GRect(bounds.size.w - pill_w - 4, pill_y, pill_w, 16);
+  data->badge_text_w = text_w;
+  data->badge_inner_w = inner_w;
+
+  if (len > 10 || text_w > inner_w) {
+    int16_t max_scroll = (text_w - inner_w) + 2;
+    data->marquee_max_px = (max_scroll > 0) ? max_scroll : 0;
+  } else {
+    data->marquee_max_px = 0;
+  }
+
+  if (text_changed || data->marquee_max_px == 0) {
+    data->marquee_px = 0;
+    data->marquee_dir = 1;
+    data->marquee_pause = MARQUEE_PAUSE_TICKS;
+  } else if (data->marquee_px > data->marquee_max_px) {
+    data->marquee_px = data->marquee_max_px;
+  }
+
+  if (data->badge_text_layer) {
+    layer_set_frame(data->badge_text_layer,
+                    GRect(data->badge_pill_rect.origin.x + 4,
+                          data->badge_pill_rect.origin.y,
+                          data->badge_inner_w, 16));
+    layer_mark_dirty(data->badge_text_layer);
+  }
+  sync_marquee_timer(map_layer);
+}
+
+static void badge_text_update_proc(Layer *layer, GContext *ctx) {
+  MapLayerData **data_ptr = (MapLayerData **)layer_get_data(layer);
+  MapLayerData *data = data_ptr ? *data_ptr : NULL;
+  if (!data || !data->badge_text[0]) return;
+
+  GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  graphics_context_set_text_color(ctx, data->badge_fg);
+
+  if (data->marquee_max_px > 0) {
+    GRect trect = GRect(-data->marquee_px, -2, data->badge_text_w + 10, 18);
+    graphics_draw_text(ctx, data->badge_text, f14b, trect,
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  } else {
+    GRect trect = GRect(0, -2, data->badge_inner_w, 18);
+    graphics_draw_text(ctx, data->badge_text, f14b, trect,
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
 }
 
 static GPoint project_point(int16_t dx_m, int16_t dy_m,
@@ -77,7 +273,6 @@ static void draw_roads_and_water(GContext *ctx, const AppState *st, GRect bounds
   int16_t hw = bounds.size.w / 2;
   int16_t hh = bounds.size.h / 2;
 
-  // Draw order: water -> minor roads -> major roads -> rail/tram
   static const uint8_t passes[] = {ROAD_WATER, ROAD_MINOR, ROAD_MAJOR, ROAD_RAIL, ROAD_TRAM};
   for (size_t pass = 0; pass < sizeof(passes); pass++) {
     uint8_t target_kind = passes[pass];
@@ -133,7 +328,6 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, GRect bounds,
   model_latlon_to_meters(st->directions.poly_origin_lat_e5, st->directions.poly_origin_lon_e5,
                          st->map_origin_lat_e5, st->map_origin_lon_e5, &orig_dx, &orig_dy);
 
-  // Dark casing pass
   graphics_context_set_stroke_color(ctx, GColorBlack);
   graphics_context_set_stroke_width(ctx, 5);
   GPoint prev = project_point(st->directions.poly_pts[0].dx_m + orig_dx,
@@ -147,7 +341,6 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, GRect bounds,
     prev = cur;
   }
 
-  // Bright orange core pass
   graphics_context_set_stroke_color(ctx, GColorOrange);
   graphics_context_set_stroke_width(ctx, 3);
   prev = project_point(st->directions.poly_pts[0].dx_m + orig_dx,
@@ -161,7 +354,6 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, GRect bounds,
     prev = cur;
   }
 
-  // Destination end pin
   GPoint end_pt = prev;
   graphics_context_set_fill_color(ctx, GColorRed);
   graphics_fill_circle(ctx, end_pt, 6);
@@ -228,7 +420,6 @@ static void draw_vehicles(GContext *ctx, const AppState *st, const MapLayerData 
   bool full_mode = (data->mode == MAP_MODE_FULL_EXPLORE || data->mode == MAP_MODE_FULL_ROUTE);
   GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 
-  // Track placed label rects to avoid messy overlapping text on Pebble screen
   GRect placed_labels[10];
   uint8_t placed_count = 0;
 
@@ -246,7 +437,6 @@ static void draw_vehicles(GContext *ctx, const AppState *st, const MapLayerData 
       graphics_fill_circle(ctx, pt, 8);
     }
 
-    // Heading tick
     int32_t angle = ((int32_t)mv->heading_deg2 * 2 * TRIG_MAX_ANGLE) / 360;
     int16_t hx = (int16_t)((sin_lookup(angle) * 8) / TRIG_MAX_RATIO);
     int16_t hy = (int16_t)(-(cos_lookup(angle) * 8) / TRIG_MAX_RATIO);
@@ -261,7 +451,6 @@ static void draw_vehicles(GContext *ctx, const AppState *st, const MapLayerData 
     graphics_context_set_stroke_width(ctx, 1);
     graphics_draw_circle(ctx, pt, vr);
 
-    // Draw crisp route tag in full screen mode if room & not colliding
     if (full_mode && data->zoom_idx <= 2 && mv->route[0] != '\0' &&
         pt.y > 24 && pt.y < (bounds.size.h - 44) && placed_count < 10) {
       int16_t rw = (int16_t)(strlen(mv->route) * 7 + 6);
@@ -328,84 +517,28 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
     snprintf(clock_buf, sizeof(clock_buf), "--:--");
   }
 
+  // Unified floating Clock pill (top-left, or bottom-left when map sits at bottom 1/3)
+  int16_t hud_y = (data->mode == MAP_MODE_BOTTOM_PASSIVE) ? (bounds.size.h - 19) : 3;
+  if (hud_y < 3) hud_y = 3;
+  draw_pill(ctx, GRect(4, hud_y, 40, 16), GColorBlack, GColorBlack,
+            clock_buf, GColorWhite, f14b);
+
+  // Unified right-hand floating pill background (text rendered by clipped child badge_text_layer)
+  draw_pill(ctx, data->badge_pill_rect, data->badge_fill, data->badge_border,
+            NULL, data->badge_fg, f14b);
+
   if (data->mode == MAP_MODE_TOP_FOCUSED || data->mode == MAP_MODE_TOP_PASSIVE) {
-    // Top-left time pill
-    draw_pill(ctx, GRect(4, 3, 40, 16), GColorBlack, GColorBlack, clock_buf, GColorWhite, f14b);
-
-    // Top-right action hint pill
-    char rbuf[26];
-    if (data->mode == MAP_MODE_TOP_FOCUSED) {
-      if (st->map_vehicle_count > 0) {
-        snprintf(rbuf, sizeof(rbuf), "%u LIVE", (unsigned)st->map_vehicle_count);
-      } else {
-        snprintf(rbuf, sizeof(rbuf), "MAP [>]");
-      }
-      draw_pill(ctx, GRect(bounds.size.w - 58, 3, 54, 16),
-                GColorJaegerGreen, GColorDarkGreen, rbuf, GColorWhite, f14b);
-    } else {
-      snprintf(rbuf, sizeof(rbuf), "%s", st->area_name);
-      draw_pill(ctx, GRect(bounds.size.w - 64, 3, 60, 16),
-                GColorDarkGray, GColorBlack, rbuf, GColorWhite, f14);
-    }
-
-    // Bottom divider bar separating top 1/3 map from bottom 2/3 list
     GColor bar_col = (data->mode == MAP_MODE_TOP_FOCUSED) ? GColorJaegerGreen : GColorDarkGray;
     graphics_context_set_fill_color(ctx, bar_col);
     graphics_fill_rect(ctx, GRect(0, bounds.size.h - 3, bounds.size.w, 3), 0, GCornerNone);
   } else if (data->mode == MAP_MODE_BOTTOM_PASSIVE) {
-    // Top divider bar separating destinations list from bottom 1/3 map
     graphics_context_set_fill_color(ctx, GColorCobaltBlue);
     graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, 3), 0, GCornerNone);
-
-    char lbuf[40];
-    if (data->highlighted_dest_idx >= 0 && data->highlighted_dest_idx < st->dest_count) {
-      const SavedDest *d = &st->dests[data->highlighted_dest_idx];
-      char dist_str[10];
-      model_format_distance(d->dist_100m * 100, dist_str, sizeof(dist_str));
-      snprintf(lbuf, sizeof(lbuf), "%s · %s", st->area_name, dist_str);
-    } else {
-      snprintf(lbuf, sizeof(lbuf), "%s", st->area_name);
-    }
-    draw_pill(ctx, GRect(4, bounds.size.h - 20, bounds.size.w - 8, 16),
-              GColorBlack, GColorCobaltBlue, lbuf, GColorWhite, f14);
   } else {
     // MAP_MODE_FULL_EXPLORE or MAP_MODE_FULL_ROUTE
-    // Top Pebble status bar (20px)
-    graphics_context_set_fill_color(ctx, GColorBlack);
-    graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, 20), 0, GCornerNone);
-
-    graphics_context_set_text_color(ctx, GColorWhite);
-    graphics_draw_text(ctx, clock_buf, f14b, GRect(5, 0, 42, 18),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
-    char mid[26];
-    if (data->mode == MAP_MODE_FULL_ROUTE) {
-      snprintf(mid, sizeof(mid), "ROUTE · %um", (unsigned)st->directions.total_min);
-    } else {
-      uint8_t buses = 0, rails = 0;
-      for (uint8_t i = 0; i < st->map_vehicle_count; i++) {
-        if (st->map_vehicles[i].mode == MODE_RAIL) rails++;
-        else buses++;
-      }
-      if (buses + rails > 0) {
-        snprintf(mid, sizeof(mid), "%u BUS · %u RAIL", (unsigned)buses, (unsigned)rails);
-      } else {
-        snprintf(mid, sizeof(mid), "%s", st->area_name);
-      }
-    }
-    graphics_context_set_text_color(ctx, GColorMintGreen);
-    graphics_draw_text(ctx, mid, f14b, GRect(46, 0, bounds.size.w - 94, 18),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-
-    // Zoom scale pill right
-    const char *zlabel = k_zoom_labels[data->zoom_idx];
-    graphics_context_set_text_color(ctx, GColorChromeYellow);
-    graphics_draw_text(ctx, zlabel, f14b, GRect(bounds.size.w - 46, 0, 42, 18),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
-
-    // Subtle right-edge button affordance micro-pills (UP=+, SEL=center/info, DOWN=-)
+    // Right-edge button affordance micro-pills (UP=+, SEL=center/info, DOWN=-)
     int16_t rx = bounds.size.w - 17;
-    draw_pill(ctx, GRect(rx, 30, 15, 16), GColorBlack, GColorDarkGray, "+", GColorWhite, f14b);
+    draw_pill(ctx, GRect(rx, 26, 15, 16), GColorBlack, GColorDarkGray, "+", GColorWhite, f14b);
     const char *sel_sym = (data->selection.has_selection && !data->selection.is_vehicle) ? "i" : "o";
     GColor sel_col = (data->selection.has_selection && !data->selection.is_vehicle)
                          ? GColorJaegerGreen
@@ -415,12 +548,16 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
     draw_pill(ctx, GRect(rx, bounds.size.h - 62, 15, 16),
               GColorBlack, GColorDarkGray, "-", GColorWhite, f14b);
 
-    // Scale bar bottom-left (above callout area)
+    // Scale bar bottom-left (above callout area) with scale text right above it
     int16_t bar_y = data->selection.has_selection ? (bounds.size.h - 46) : (bounds.size.h - 26);
     int16_t bar_px = (int16_t)((k_zoom_bar_meters[data->zoom_idx] * 16) /
                                k_zoom_m_per_px_x16[data->zoom_idx]);
     if (bar_px > 60) bar_px = 60;
     if (bar_px < 16) bar_px = 16;
+    const char *zlabel = k_zoom_labels[data->zoom_idx];
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, zlabel, f14b, GRect(6, bar_y - 16, 44, 14),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
     graphics_context_set_stroke_color(ctx, GColorBlack);
     graphics_context_set_stroke_width(ctx, 2);
     graphics_draw_line(ctx, GPoint(6, bar_y), GPoint(6 + bar_px, bar_y));
@@ -472,14 +609,18 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
       graphics_draw_text(ctx, line2, f14, GRect(card.origin.x + 8, card.origin.y + 17, card.size.w - 12, 16),
                          GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
     } else {
-      const char *hint = "Drag to pan · Tap pin";
-#ifdef PBL_TOUCH
-      if (!touch_service_is_enabled()) {
-        hint = "Touch off · SEL center";
-      }
-#endif
+      char hint[38];
       if (data->mode == MAP_MODE_FULL_ROUTE) {
-        hint = st->directions.dest_name;
+        snprintf(hint, sizeof(hint), "%s · %um",
+                 st->directions.dest_name[0] ? st->directions.dest_name : "Route",
+                 (unsigned)st->directions.total_min);
+      } else {
+        snprintf(hint, sizeof(hint), "Drag to pan · Tap pin");
+#ifdef PBL_TOUCH
+        if (!touch_service_is_enabled()) {
+          snprintf(hint, sizeof(hint), "Touch off · SEL center");
+        }
+#endif
       }
       draw_pill(ctx, GRect(4, bounds.size.h - 20, bounds.size.w - 26, 16),
                 GColorBlack, GColorDarkGray, hint, GColorWhite, f14);
@@ -505,11 +646,9 @@ static void map_layer_update_proc(Layer *layer, GContext *ctx) {
                          &cam_dx_m, &cam_dy_m);
   uint16_t scale_x16 = k_zoom_m_per_px_x16[data->zoom_idx];
 
-  // Crisp Pebble reflective white paper background
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
-  // Subtle cartographic dot grid (every 40px)
   graphics_context_set_fill_color(ctx, GColorLightGray);
   for (int16_t gx = 20; gx < bounds.size.w; gx += 40) {
     for (int16_t gy = 20; gy < bounds.size.h; gy += 40) {
@@ -534,17 +673,36 @@ MapLayer *map_layer_create(GRect frame) {
   MapLayerData *data = (MapLayerData *)layer_get_data(layer);
   memset(data, 0, sizeof(MapLayerData));
   data->mode = MAP_MODE_TOP_FOCUSED;
-  data->zoom_idx = 1; // 3.25 m/px
+  data->zoom_idx = 1;
   data->highlighted_nearby_idx = -1;
   data->highlighted_dest_idx = -1;
+  data->is_active = true;
+  data->marquee_dir = 1;
   layer_set_update_proc(layer, map_layer_update_proc);
+
+  data->badge_text_layer = layer_create_with_data(GRect(0, 3, 40, 16), sizeof(MapLayerData *));
+  MapLayerData **ptr = (MapLayerData **)layer_get_data(data->badge_text_layer);
+  *ptr = data;
+  layer_set_clips(data->badge_text_layer, true);
+  layer_set_update_proc(data->badge_text_layer, badge_text_update_proc);
+  layer_add_child(layer, data->badge_text_layer);
+
+  update_badge_layout(layer);
   return layer;
 }
 
 void map_layer_destroy(MapLayer *map_layer) {
-  if (map_layer) {
-    layer_destroy(map_layer);
+  if (!map_layer) return;
+  MapLayerData *data = get_data(map_layer);
+  if (data->marquee_timer) {
+    app_timer_cancel(data->marquee_timer);
+    data->marquee_timer = NULL;
   }
+  if (data->badge_text_layer) {
+    layer_destroy(data->badge_text_layer);
+    data->badge_text_layer = NULL;
+  }
+  layer_destroy(map_layer);
 }
 
 void map_layer_set_mode(MapLayer *map_layer, MapLayerMode mode) {
@@ -553,6 +711,7 @@ void map_layer_set_mode(MapLayer *map_layer, MapLayerMode mode) {
   if (mode != MAP_MODE_FULL_EXPLORE && mode != MAP_MODE_FULL_ROUTE) {
     data->selection.has_selection = false;
   }
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }
 
@@ -563,18 +722,19 @@ MapLayerMode map_layer_get_mode(MapLayer *map_layer) {
 void map_layer_set_highlighted_nearby(MapLayer *map_layer, int16_t nearby_idx) {
   MapLayerData *data = get_data(map_layer);
   data->highlighted_nearby_idx = nearby_idx;
-  // Center compact map smoothly toward selected stop if in range
   AppState *st = model_get();
   if (nearby_idx >= 0 && nearby_idx < st->nearby_count) {
     data->center_lat_e5 = st->nearby[nearby_idx].lat_e5;
     data->center_lon_e5 = st->nearby[nearby_idx].lon_e5;
     data->initialized_center = true;
   }
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }
 
 void map_layer_set_highlighted_dest(MapLayer *map_layer, int16_t dest_idx) {
   get_data(map_layer)->highlighted_dest_idx = dest_idx;
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }
 
@@ -588,6 +748,7 @@ void map_layer_center_on_user(MapLayer *map_layer) {
   if (data->zoom_idx > MAX_ZOOM_EXPLORE) {
     data->zoom_idx = 1;
   }
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }
 
@@ -627,6 +788,7 @@ void map_layer_center_on_route(MapLayer *map_layer) {
       break;
     }
   }
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }
 
@@ -644,7 +806,6 @@ void map_layer_get_center(MapLayer *map_layer, int32_t *out_lat_e5, int32_t *out
 
 uint16_t map_layer_get_fetch_radius_m(MapLayer *map_layer) {
   MapLayerData *data = get_data(map_layer);
-  // Half-diagonal in meters + padding, clamped 650..4000m
   uint32_t r = ((uint32_t)k_zoom_m_per_px_x16[data->zoom_idx] * 160) / 16;
   if (r < 650) r = 650;
   if (r > 4000) r = 4000;
@@ -702,7 +863,6 @@ bool map_layer_handle_tap(MapLayer *map_layer, int16_t x, int16_t y) {
   bool best_is_veh = false;
   int16_t best_idx = -1;
 
-  // Prefer vehicles slightly if right on top of a stop, else closest pin within 24px
   for (uint8_t i = 0; i < st->map_vehicle_count; i++) {
     GPoint pt = project_point(st->map_vehicles[i].dx_m, st->map_vehicles[i].dy_m,
                               cam_dx_m, cam_dy_m, scale_x16, hw, hh);
@@ -738,15 +898,29 @@ bool map_layer_handle_tap(MapLayer *map_layer, int16_t x, int16_t y) {
   } else {
     data->selection.has_selection = false;
   }
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
   return found;
 }
 
 void map_layer_clear_selection(MapLayer *map_layer) {
   get_data(map_layer)->selection.has_selection = false;
+  update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }
 
 MapSelection map_layer_get_selection(MapLayer *map_layer) {
   return get_data(map_layer)->selection;
+}
+
+void map_layer_refresh_hud(MapLayer *map_layer) {
+  if (!map_layer) return;
+  update_badge_layout(map_layer);
+  layer_mark_dirty(map_layer);
+}
+
+void map_layer_set_active(MapLayer *map_layer, bool active) {
+  if (!map_layer) return;
+  get_data(map_layer)->is_active = active;
+  sync_marquee_timer(map_layer);
 }

@@ -40,3 +40,7 @@ bool map_layer_zoom_out(MapLayer *map_layer);
 bool map_layer_handle_tap(MapLayer *map_layer, int16_t x, int16_t y);
 void map_layer_clear_selection(MapLayer *map_layer);
 MapSelection map_layer_get_selection(MapLayer *map_layer);
+
+void map_layer_refresh_hud(MapLayer *map_layer);
+void map_layer_set_active(MapLayer *map_layer, bool active);
+

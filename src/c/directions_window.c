@@ -74,6 +74,9 @@ static void route_win_load(Window *win) {
 }
 
 static void route_win_appear(Window *win) {
+  if (s_route_map) {
+    map_layer_set_active(s_route_map, true);
+  }
 #ifdef PBL_TOUCH
   window_set_touch_bridge_disabled(win, true);
   if (touch_service_is_enabled()) {
@@ -83,6 +86,9 @@ static void route_win_appear(Window *win) {
 }
 
 static void route_win_disappear(Window *win) {
+  if (s_route_map) {
+    map_layer_set_active(s_route_map, false);
+  }
 #ifdef PBL_TOUCH
   s_touch_active = false;
   touch_service_unsubscribe();

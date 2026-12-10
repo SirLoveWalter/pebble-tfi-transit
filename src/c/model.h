@@ -172,7 +172,7 @@ typedef struct {
   // User / anchor location
   int32_t user_lat_e5;
   int32_t user_lon_e5;
-  char area_name[24];
+  char area_name[32];
   bool gps_live;
   bool has_location;
 
