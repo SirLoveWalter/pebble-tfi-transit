@@ -1,7 +1,7 @@
 {
   "name": "pebble-tfi-transit",
   "author": "SirLoveWalter",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Live Ireland public transport tracker, interactive vector map, and journey planner for Pebble Time 2 and Pebble Time.",
   "homepage": "https://github.com/SirLoveWalter/pebble-tfi-transit",
   "repository": {

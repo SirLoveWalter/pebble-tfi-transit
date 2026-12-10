@@ -8,14 +8,14 @@ Everything needed to publish **TFI Transit** to the Pebble / Rebble App Store vi
 |---|---|
 | **App Title** | `TFI Transit` |
 | **App UUID** | `30dbb107-7f6c-4955-957f-cce0827ee175` |
-| **Version** | `0.6.2` |
+| **Version** | `0.6.3` |
 | **Category** | `daily` (**Daily**) *(alternative: `tools` — Tools & Utilities)* |
 | **Supported Platforms** | `emery` (Pebble Time 2, 200×228), `basalt` (Pebble Time / Time Steel, 144×168) |
 | **Capabilities** | `location`, `configurable` |
 | **Internet Domains** | `api.transitous.org`, `bustimes.org`, `api.irishrail.ie`, `api.nationaltransport.ie`, `tiles.openfreemap.org` |
 | **Source Code URL** | `https://github.com/SirLoveWalter/pebble-tfi-transit` |
 | **Website URL** | `https://github.com/SirLoveWalter/pebble-tfi-transit` |
-| **Watch Bundle (`.pbw`)** | `releases/pebble-tfi-transit-v0.6.2.pbw` |
+| **Watch Bundle (`.pbw`)** | `releases/pebble-tfi-transit-v0.6.3.pbw` |
 
 ## Graphic Assets
 
@@ -56,9 +56,9 @@ HOW TO NAVIGATE
 ```bash
 pebble login
 pebble publish \
-  --pbw releases/pebble-tfi-transit-v0.6.2.pbw \
+  --pbw releases/pebble-tfi-transit-v0.6.3.pbw \
   --name "TFI Transit" \
-  --version 0.6.2 \
+  --version 0.6.3 \
   --category daily \
   --source "https://github.com/SirLoveWalter/pebble-tfi-transit" \
   --description "$(cat store/description.txt)" \
