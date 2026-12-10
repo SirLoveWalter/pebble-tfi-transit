@@ -177,7 +177,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
         bool selected = (i == s_sel_idx);
 
         if (i == (int16_t)dir->leg_count) {
-          GColor bg = selected ? GColorJaegerGreen : GColorBlack;
+          GColor bg = selected ? GColorDarkGreen : GColorBlack;
           graphics_context_set_fill_color(ctx, bg);
           graphics_fill_rect(ctx, GRect(6, y + 4, bounds.size.w - 12, rh - 8), 4, GCornersAll);
           graphics_context_set_text_color(ctx, GColorWhite);
@@ -263,7 +263,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   graphics_fill_rect(ctx, GRect(0, header_h - 2, bounds.size.w, 2), 0, GCornerNone);
 
   char hdr_top[36];
-  snprintf(hdr_top, sizeof(hdr_top), "-> %s", dir->dest_name[0] ? dir->dest_name : "Destination");
+  snprintf(hdr_top, sizeof(hdr_top), "%s", dir->dest_name[0] ? dir->dest_name : "Destination");
   graphics_context_set_text_color(ctx, GColorWhite);
   graphics_draw_text(ctx, hdr_top, f18b, GRect(8, 2, bounds.size.w - 48, 24),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);

@@ -377,7 +377,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
         }
 
         it->distance_m = (uint16_t)get_int(iter, MESSAGE_KEY_RadiusM, 0);
-        it->eta_mins = (int16_t)get_int(iter, MESSAGE_KEY_MetaA, -1);
+        it->eta_mins = (int16_t)get_int(iter, MESSAGE_KEY_MetaA, ETA_UNKNOWN);
         int32_t packed_meta = get_int(iter, MESSAGE_KEY_MetaB, 0);
         // MetaB packs: mode (bits 0..3), is_live (bit 4), cancelled (bit 5)
         it->mode = (uint8_t)(packed_meta & 0x0F);
@@ -454,6 +454,8 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       safe_copy_str(st->detail.subtitle, sizeof(st->detail.subtitle),
                     get_str(iter, MESSAGE_KEY_Subtitle));
       st->detail.mode = (uint8_t)get_int(iter, MESSAGE_KEY_MetaA, MODE_BUS);
+      st->detail.walk_min = (uint16_t)get_int(iter, MESSAGE_KEY_MetaB, st->detail.walk_min);
+      st->detail.expected_count = (uint8_t)get_int(iter, MESSAGE_KEY_Total, 0);
       st->detail.lat_e5 = get_int(iter, MESSAGE_KEY_LatE5, st->user_lat_e5);
       st->detail.lon_e5 = get_int(iter, MESSAGE_KEY_LonE5, st->user_lon_e5);
       flags |= UPDATE_DETAIL;
@@ -469,7 +471,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
         safe_copy_str(it->headsign, sizeof(it->headsign), get_str(iter, MESSAGE_KEY_Title));
         safe_copy_str(it->origin, sizeof(it->origin), get_str(iter, MESSAGE_KEY_Subtitle));
         safe_copy_str(it->clock_str, sizeof(it->clock_str), get_str(iter, MESSAGE_KEY_Extra));
-        it->eta_mins = (int16_t)get_int(iter, MESSAGE_KEY_MetaA, -1);
+        it->eta_mins = (int16_t)get_int(iter, MESSAGE_KEY_MetaA, ETA_UNKNOWN);
         int32_t packed_meta = get_int(iter, MESSAGE_KEY_MetaB, 0);
         it->mode = (uint8_t)(packed_meta & 0x0F);
         it->is_live = ((packed_meta >> 4) & 1) != 0;
@@ -604,14 +606,32 @@ void comms_request_refresh_vehicles(int32_t lat_e5, int32_t lon_e5, uint16_t rad
   enqueue_msg(&msg);
 }
 
+static uint16_t isqrt32_c(uint32_t n) {
+  uint32_t x = n;
+  uint32_t y = (x + 1) >> 1;
+  while (y < x) {
+    x = y;
+    y = (x + n / x) >> 1;
+  }
+  return (uint16_t)x;
+}
+
 void comms_request_stop_detail(int16_t nearby_idx, const char *stop_name,
                                int32_t lat_e5, int32_t lon_e5) {
   AppState *st = model_get();
   st->detail.loading = true;
   st->detail.count = 0;
+  st->detail.expected_count = 0;
+  st->detail.nearby_idx = nearby_idx;
   safe_copy_str(st->detail.stop_name, sizeof(st->detail.stop_name), stop_name ? stop_name : "Stop");
   st->detail.lat_e5 = lat_e5;
   st->detail.lon_e5 = lon_e5;
+
+  int16_t dx_m = 0, dy_m = 0;
+  model_latlon_to_meters(lat_e5, lon_e5, st->user_lat_e5, st->user_lon_e5, &dx_m, &dy_m);
+  uint16_t dist_m = isqrt32_c((uint32_t)((int32_t)dx_m * dx_m + (int32_t)dy_m * dy_m));
+  uint16_t walk_m = (uint16_t)((dist_m + 39) / 78);
+  st->detail.walk_min = (walk_m < 1) ? 1 : walk_m;
 
   OutboxMsg msg = {0};
   msg.cmd = CMD_GET_STOP_DETAIL;

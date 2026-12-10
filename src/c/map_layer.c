@@ -112,8 +112,8 @@ static void update_badge_layout(MapLayer *map_layer) {
   GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 
   char new_text[32];
-  GColor fill = GColorJaegerGreen;
-  GColor border = GColorDarkGreen;
+  GColor fill = GColorDarkGreen;
+  GColor border = GColorBlack;
   GColor fg = GColorWhite;
 
   if (data->mode == MAP_MODE_TOP_PASSIVE &&
@@ -527,10 +527,24 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
   draw_pill(ctx, data->badge_pill_rect, data->badge_fill, data->badge_border,
             NULL, data->badge_fg, f14b);
 
-  if (data->mode == MAP_MODE_TOP_FOCUSED || data->mode == MAP_MODE_TOP_PASSIVE) {
-    GColor bar_col = (data->mode == MAP_MODE_TOP_FOCUSED) ? GColorJaegerGreen : GColorDarkGray;
-    graphics_context_set_fill_color(ctx, bar_col);
-    graphics_fill_rect(ctx, GRect(0, bounds.size.h - 3, bounds.size.w, 3), 0, GCornerNone);
+  if (data->mode == MAP_MODE_TOP_FOCUSED) {
+    static const int16_t cut[5] = {5, 2, 1, 1, 1};
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    for (int16_t k = 0; k < 5; k++) {
+      int16_t yy = bounds.size.h - 1 - k;
+      graphics_fill_rect(ctx, GRect(0, yy, cut[k], 1), 0, GCornerNone);
+      graphics_fill_rect(ctx, GRect(bounds.size.w - cut[k], yy, cut[k], 1), 0, GCornerNone);
+    }
+    graphics_context_set_stroke_color(ctx, GColorDarkGreen);
+    graphics_context_set_stroke_width(ctx, 1);
+    graphics_draw_round_rect(ctx, GRect(0, -6, bounds.size.w, bounds.size.h + 6), 5);
+    graphics_draw_round_rect(ctx, GRect(1, -6, bounds.size.w - 2, bounds.size.h + 5), 5);
+    graphics_draw_round_rect(ctx, GRect(1, -6, bounds.size.w - 2, bounds.size.h + 5), 4);
+    graphics_draw_round_rect(ctx, GRect(2, -6, bounds.size.w - 4, bounds.size.h + 4), 4);
+    graphics_draw_round_rect(ctx, GRect(2, -6, bounds.size.w - 4, bounds.size.h + 4), 3);
+  } else if (data->mode == MAP_MODE_TOP_PASSIVE) {
+    graphics_context_set_fill_color(ctx, GColorDarkGray);
+    graphics_fill_rect(ctx, GRect(0, bounds.size.h - 2, bounds.size.w, 2), 0, GCornerNone);
   } else if (data->mode == MAP_MODE_BOTTOM_PASSIVE) {
     graphics_context_set_fill_color(ctx, GColorCobaltBlue);
     graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, 3), 0, GCornerNone);
@@ -541,7 +555,7 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
     draw_pill(ctx, GRect(rx, 26, 15, 16), GColorBlack, GColorDarkGray, "+", GColorWhite, f14b);
     const char *sel_sym = (data->selection.has_selection && !data->selection.is_vehicle) ? "i" : "o";
     GColor sel_col = (data->selection.has_selection && !data->selection.is_vehicle)
-                         ? GColorJaegerGreen
+                         ? GColorDarkGreen
                          : GColorCobaltBlue;
     draw_pill(ctx, GRect(rx, bounds.size.h / 2 - 8, 15, 16),
               sel_col, GColorBlack, sel_sym, GColorWhite, f14b);
@@ -572,7 +586,7 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
 
       char line1[32] = "";
       char line2[32] = "";
-      GColor accent = GColorJaegerGreen;
+      GColor accent = GColorDarkGreen;
 
       if (data->selection.is_vehicle && data->selection.index < st->map_vehicle_count) {
         const MapVehicle *mv = &st->map_vehicles[data->selection.index];

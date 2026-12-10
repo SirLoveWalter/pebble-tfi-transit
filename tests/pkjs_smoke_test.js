@@ -131,11 +131,16 @@ assert.strictEqual(roadBlobs[0][0], 1, "1 road poly");
 assert.strictEqual(roadBlobs[0][1], 3, "kind WATER");
 assert.strictEqual(roadBlobs[0][2], 2, "2 vertices");
 
-// Destinations & config URL
+// Destinations, settings (including pastMinutes = 0 preservation) & config URL
 var dlist = dests.getDestinationsWithDistance(53.3498, -6.2603);
 assert(dlist.length >= 3, "Default Dublin destinations present");
+assert.strictEqual(dests.getSettings().pastMinutes, 5, "Default pastMinutes is 5");
+dests.saveSettings({ locationMode: "auto", pastMinutes: 0 });
+assert.strictEqual(dests.getSettings().pastMinutes, 0, "pastMinutes 0 preserved");
+dests.saveSettings({ locationMode: "auto", pastMinutes: 5 });
 var cfgUrl = configPage.buildConfigUrl(dlist, dests.getSettings());
 assert(cfgUrl.indexOf("data:text/html;charset=utf-8,") === 0, "Config data URL valid");
+assert(decodeURIComponent(cfgUrl).indexOf("pastMins") >= 0, "Config page includes pastMins field");
 
 console.log("Unit tests passed!");
 console.log("=== 2. Live Irish API Integration Tests ===");
@@ -150,7 +155,7 @@ function doneOne(label) {
   }
 }
 
-// A. Dublin Nearby Stops + Stop Detail
+// A. Dublin Nearby Stops + Stop Detail (both pastMinutes=5 and pastMinutes=0)
 transit.fetchNearbyStops(53.3498, -6.2603, 900, function (err, res) {
   assert(!err && res, "Dublin nearby error: " + err);
   assert(res.nearby.length >= 4, "Expected >=4 Dublin nearby stops, got " + res.nearby.length);
@@ -162,12 +167,22 @@ transit.fetchNearbyStops(53.3498, -6.2603, 900, function (err, res) {
   }));
 
   var first = res.nearby[0];
-  transit.fetchStopDetail(first.stopId, first.lat, first.lon, first.stopName, 53.3498, -6.2603,
+  transit.fetchStopDetail(first.stopId, first.lat, first.lon, first.stopName, 53.3498, -6.2603, 5,
     function (dErr, det) {
       assert(!dErr && det, "Stop detail error: " + dErr);
       assert(det.stopName.length > 0, "Stop detail has name");
-      console.log("  Stop detail:", det.stopName, det.subtitle, "departures:", det.items.length);
-      doneOne("Dublin Nearby + Stop Detail");
+      assert(det.walkMin >= 1, "Stop detail has walkMin >= 1");
+      var pastCount = det.items.filter(function (x) { return x.etaMins < 0 && x.etaMins > -999; }).length;
+      console.log("  Stop detail (5m lookback):", det.stopName, det.walkMin + "m walk",
+                  "departures:", det.items.length, "past:", pastCount);
+
+      transit.fetchStopDetail(first.stopId, first.lat, first.lon, first.stopName, 53.3498, -6.2603, 0,
+        function (dErr0, det0) {
+          assert(!dErr0 && det0, "Stop detail (0m) error: " + dErr0);
+          var badPast = det0.items.filter(function (x) { return x.etaMins < 0 && x.etaMins > -999; });
+          assert.strictEqual(badPast.length, 0, "pastMinutes=0 must exclude negative past departures");
+          doneOne("Dublin Nearby + Stop Detail");
+        });
     });
 });
 

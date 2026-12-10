@@ -68,13 +68,25 @@ static void ensure_nearby_visible(void) {
   if (s_nearby_scroll_y < 0) s_nearby_scroll_y = 0;
 }
 
+static int16_t dest_row_to_item(int16_t visual_row, uint8_t dest_count) {
+  if (visual_row <= 0 || visual_row > (int16_t)dest_count) return -1;
+  return (int16_t)dest_count - visual_row;
+}
+
 static void ensure_dest_visible(void) {
   if (!s_dest_layer) return;
+  AppState *st = model_get();
   GRect b = layer_get_bounds(s_dest_layer);
   int16_t hh = list_header_h(b);
   int16_t rh = dest_row_h(b);
   int16_t view_h = b.size.h - hh;
   if (view_h <= 0) return;
+  int16_t total_rows = (int16_t)st->dest_count + 1;
+  int16_t total_h = total_rows * rh;
+  if (total_h <= view_h) {
+    s_dest_scroll_y = 0;
+    return;
+  }
   int16_t top = s_dest_idx * rh;
   int16_t bot = top + rh;
   if (top < s_dest_scroll_y) {
@@ -82,6 +94,8 @@ static void ensure_dest_visible(void) {
   } else if (bot > s_dest_scroll_y + view_h) {
     s_dest_scroll_y = bot - view_h;
   }
+  int16_t max_scroll = total_h - view_h;
+  if (s_dest_scroll_y > max_scroll) s_dest_scroll_y = max_scroll;
   if (s_dest_scroll_y < 0) s_dest_scroll_y = 0;
 }
 
@@ -244,7 +258,8 @@ static void apply_mode(MainViewMode new_mode, bool animate) {
 
     case MODE_DESTINATIONS:
       map_layer_set_mode(s_map_layer, MAP_MODE_BOTTOM_PASSIVE);
-      map_layer_set_highlighted_dest(s_map_layer, s_dest_idx);
+      map_layer_set_highlighted_dest(s_map_layer,
+                                     dest_row_to_item(s_dest_idx, model_get()->dest_count));
       map_layer_center_on_user(s_map_layer);
       animate_layer_to(s_dest_layer, GRect(0, 0, w, h_two_thirds), animate);
       animate_layer_to(s_map_layer, GRect(0, h_two_thirds, w, h_third), animate);
@@ -307,8 +322,6 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
       if (selected) {
         graphics_context_set_fill_color(ctx, GColorBlack);
         graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, rh), 0, GCornerNone);
-        graphics_context_set_fill_color(ctx, mcol);
-        graphics_fill_rect(ctx, GRect(0, y, 4, rh), 0, GCornerNone);
       } else {
         graphics_context_set_fill_color(ctx, GColorLightGray);
         graphics_fill_rect(ctx, GRect(0, y + rh - 1, bounds.size.w, 1), 0, GCornerNone);
@@ -353,7 +366,7 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
       if (it->cancelled || delayed) {
         eta_col = GColorRed;
       } else if (it->eta_mins == 0) {
-        eta_col = selected ? GColorMintGreen : GColorJaegerGreen;
+        eta_col = selected ? GColorMintGreen : GColorDarkGreen;
       } else {
         eta_col = selected ? GColorWhite : GColorBlack;
       }
@@ -366,7 +379,7 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
         graphics_draw_text(ctx, "CANC", f18b,
                            GRect(eta_x, y + (rh - 22) / 2, eta_w, 22),
                            GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-      } else if (it->eta_mins < 0) {
+      } else if (it->eta_mins <= ETA_UNKNOWN) {
         graphics_context_set_text_color(ctx, eta_col);
         graphics_draw_text(ctx, "--", wide ? f24b : f18b,
                            GRect(eta_x, y + (rh - 26) / 2, eta_w, 26),
@@ -401,7 +414,7 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
       }
 
       if (it->is_live && !it->cancelled && it->eta_mins >= 0) {
-        GColor dot_col = delayed ? GColorRed : (selected ? GColorMintGreen : GColorJaegerGreen);
+        GColor dot_col = delayed ? GColorRed : (selected ? GColorMintGreen : GColorDarkGreen);
         graphics_context_set_fill_color(ctx, dot_col);
         graphics_fill_circle(ctx, GPoint(eta_x + 4, y + (wide ? 35 : 26)), 2);
       }
@@ -416,7 +429,7 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
 
       char sub[34];
       if (it->headsign[0]) {
-        snprintf(sub, sizeof(sub), "-> %s", it->headsign);
+        snprintf(sub, sizeof(sub), "%s", it->headsign);
       } else {
         snprintf(sub, sizeof(sub), "%s · %s", model_mode_short(it->mode),
                  it->stop_code[0] ? it->stop_code : "Tap for ETAs");
@@ -433,7 +446,7 @@ static void draw_nearby_layer(Layer *layer, GContext *ctx) {
 static void draw_dest_icon(GContext *ctx, uint8_t cat, GRect box, bool selected) {
   GColor bg = GColorCobaltBlue;
   switch (cat) {
-    case CAT_HOME: bg = GColorJaegerGreen; break;
+    case CAT_HOME: bg = GColorDarkGreen; break;
     case CAT_WORK: bg = GColorOrange; break;
     case CAT_AIRPORT: bg = GColorVividCerulean; break;
     case CAT_RAIL: bg = GColorCobaltBlue; break;
@@ -481,15 +494,20 @@ static void draw_dest_layer(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
+  // Inverted order: row 0 = "+ Save Current Location" (topmost),
+  // rows 1..dest_count = dests[dest_count-1 .. 0] so newest/first is at bottom.
   int16_t total_rows = (int16_t)st->dest_count + 1;
-  int16_t y = hh - s_dest_scroll_y;
+  int16_t view_h = bounds.size.h - hh;
+  int16_t total_h = total_rows * rh;
+  int16_t base_y = (total_h < view_h) ? (hh + view_h - total_h) : hh;
+  int16_t y = base_y - s_dest_scroll_y;
 
   for (int16_t i = 0; i < total_rows; i++) {
     if (y + rh > hh && y < bounds.size.h) {
       bool selected = (s_mode == MODE_DESTINATIONS && i == s_dest_idx);
 
-      if (i == (int16_t)st->dest_count) {
-        GColor bg = selected ? GColorJaegerGreen : GColorLightGray;
+      if (i == 0) {
+        GColor bg = selected ? GColorDarkGreen : GColorLightGray;
         graphics_context_set_fill_color(ctx, bg);
         graphics_fill_rect(ctx, GRect(6, y + 4, bounds.size.w - 12, rh - 8), 4, GCornersAll);
         graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
@@ -497,12 +515,11 @@ static void draw_dest_layer(Layer *layer, GContext *ctx) {
         graphics_draw_text(ctx, lbl, f14b, GRect(10, y + (wide ? 11 : 6), bounds.size.w - 20, 20),
                            GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
       } else {
-        const SavedDest *d = &st->dests[i];
+        int16_t item_idx = dest_row_to_item(i, st->dest_count);
+        const SavedDest *d = &st->dests[item_idx];
         if (selected) {
           graphics_context_set_fill_color(ctx, GColorBlack);
           graphics_fill_rect(ctx, GRect(0, y, bounds.size.w, rh), 0, GCornerNone);
-          graphics_context_set_fill_color(ctx, GColorVividCerulean);
-          graphics_fill_rect(ctx, GRect(0, y, 4, rh), 0, GCornerNone);
         } else {
           graphics_context_set_fill_color(ctx, GColorLightGray);
           graphics_fill_rect(ctx, GRect(0, y + rh - 1, bounds.size.w, 1), 0, GCornerNone);
@@ -542,7 +559,7 @@ static void draw_dest_layer(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorCobaltBlue);
   graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, hh), 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, "SAVED DESTINATIONS", f14b, GRect(6, 2, bounds.size.w - 46, hh - 2),
+  graphics_draw_text(ctx, "SAVED", f14b, GRect(6, 2, bounds.size.w - 46, hh - 2),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
   char cnt_s[10];
@@ -553,9 +570,10 @@ static void draw_dest_layer(Layer *layer, GContext *ctx) {
 }
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
+  AppState *st = model_get();
   if (s_mode == MODE_LANDING) {
-    s_dest_idx = 0;
-    s_dest_scroll_y = 0;
+    s_dest_idx = (int16_t)st->dest_count;
+    ensure_dest_visible();
     apply_mode(MODE_DESTINATIONS, true);
   } else if (s_mode == MODE_NEARBY_LIST) {
     if (s_nearby_idx > 0) {
@@ -570,7 +588,7 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
     if (s_dest_idx > 0) {
       s_dest_idx--;
       ensure_dest_visible();
-      map_layer_set_highlighted_dest(s_map_layer, s_dest_idx);
+      map_layer_set_highlighted_dest(s_map_layer, dest_row_to_item(s_dest_idx, st->dest_count));
       layer_mark_dirty(s_dest_layer);
     }
   } else if (s_mode == MODE_FULL_MAP) {
@@ -594,11 +612,11 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
       layer_mark_dirty(s_nearby_layer);
     }
   } else if (s_mode == MODE_DESTINATIONS) {
-    int16_t max_row = (int16_t)st->dest_count; // includes Save Current Loc row
+    int16_t max_row = (int16_t)st->dest_count;
     if (s_dest_idx < max_row) {
       s_dest_idx++;
       ensure_dest_visible();
-      map_layer_set_highlighted_dest(s_map_layer, s_dest_idx);
+      map_layer_set_highlighted_dest(s_map_layer, dest_row_to_item(s_dest_idx, st->dest_count));
       layer_mark_dirty(s_dest_layer);
     } else {
       apply_mode(MODE_LANDING, true);
@@ -619,9 +637,10 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
       detail_window_push();
     }
   } else if (s_mode == MODE_DESTINATIONS) {
-    if (s_dest_idx < (int16_t)st->dest_count) {
-      comms_request_directions(s_dest_idx, 0);
-      directions_window_push(s_dest_idx);
+    int16_t item_idx = dest_row_to_item(s_dest_idx, st->dest_count);
+    if (item_idx >= 0) {
+      comms_request_directions(item_idx, 0);
+      directions_window_push(item_idx);
     } else {
       comms_request_save_dest(true, st->area_name, "Saved GPS Spot",
                               st->user_lat_e5, st->user_lon_e5);
@@ -783,7 +802,7 @@ void main_window_on_data(uint32_t flags) {
   }
   if ((flags & UPDATE_DESTINATIONS) && s_dest_layer) {
     if (s_dest_idx > (int16_t)st->dest_count) {
-      s_dest_idx = 0;
+      s_dest_idx = (int16_t)st->dest_count;
     }
     ensure_dest_visible();
     layer_mark_dirty(s_dest_layer);

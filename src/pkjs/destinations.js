@@ -62,13 +62,23 @@ function regionalDefaults(lat, lon) {
   ];
 }
 
+function normalizePastMinutes(v) {
+  if (v === undefined || v === null || v === "") return 5;
+  var n = parseInt(v, 10);
+  if (isNaN(n)) return 5;
+  if (n < 0) return 0;
+  if (n > 60) return 60;
+  return n;
+}
+
 function getSettings() {
   var def = {
     locationMode: "auto",
     customLat: 53.3498,
     customLon: -6.2603,
     customLabel: "Dublin",
-    ntaApiKey: ""
+    ntaApiKey: "",
+    pastMinutes: 5
   };
   var raw = readStorage(SETTINGS_KEY);
   if (!raw) return def;
@@ -80,11 +90,21 @@ function getSettings() {
       }
     }
   } catch (e) {}
+  def.pastMinutes = normalizePastMinutes(def.pastMinutes);
   return def;
 }
 
 function saveSettings(settings) {
-  writeStorage(SETTINGS_KEY, JSON.stringify(settings));
+  var out = {};
+  if (settings && typeof settings === "object") {
+    for (var k in settings) {
+      if (Object.prototype.hasOwnProperty.call(settings, k)) {
+        out[k] = settings[k];
+      }
+    }
+  }
+  out.pastMinutes = normalizePastMinutes(out.pastMinutes);
+  writeStorage(SETTINGS_KEY, JSON.stringify(out));
 }
 
 function loadDestinations(anchorLat, anchorLon) {

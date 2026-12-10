@@ -7,16 +7,16 @@ A modern **Pebble C + PebbleKit JS** public transport companion crafted specific
 ## Features
 
 - **Landing View (Top ⅓ Map + Bottom ⅔ Nearby List)**
-  - Crisp 64-color vector map centered on your live GPS location (rivers, canals, major/minor roads, DART/railways, Luas tram tracks, bus/rail/tram stops, and live moving vehicles), with floating clock and scrolling city/town name HUD pills (moving cleanly to the bottom edge when viewing Saved Destinations).
-  - Proximity-ordered list of nearby bus, Luas, and train stops featuring large route badges, stop names, headsigns, and real countdown minutes (`DUE now`, `6 min` — colored red when delayed), while showing your distance to any highlighted or tapped stop directly on the map.
-- **Saved Destinations & Public Transport Directions (`UP` from Landing)**
-  - Slides Saved Destinations into the top ⅔ of the screen while smoothly moving the map to the bottom ⅓.
+  - Crisp 64-color vector map centered on your live GPS location (rivers, canals, major/minor roads, DART/railways, Luas tram tracks, bus/rail/tram stops, and live moving vehicles), framed with rounded bottom corners when focused for `SELECT` expansion and floating clock / scrolling city/town name HUD pills (moving cleanly to the bottom edge in `SAVED`).
+  - Proximity-ordered list of nearby bus, Luas, and train stops featuring large high-contrast route badges, stop names, headsigns, and real countdown minutes (`DUE now`, `6 min` — colored red when delayed), while showing your distance to any highlighted or tapped stop directly on the map.
+- **SAVED Destinations & Public Transport Directions (`UP` from Landing)**
+  - Opens **SAVED** in the top ⅔ of the screen (with the map in the bottom ⅓), starting at the first/newest destination at the bottom of the list so `UP` browses older destinations up toward the `+ Save Current Location` button at the top.
   - Press `SELECT` on any destination to plan real-time multimodal public transport directions across Ireland (Walk, Dublin Bus, Go-Ahead Ireland, Bus Éireann, Luas, DART, Irish Rail) with a Pebble Timeline leg breakdown and a pushable **Route Map** (`SELECT`).
   - Hold `SELECT` on the Directions screen to cycle between alternative route itineraries.
   - Manage and search for any station, street, or stop in Ireland via the Pebble mobile **Settings** page (`config_page.js`), or save your current stop/location directly from the watch.
 - **Nearby Stop Selection & Full ETA Timetable (`DOWN` from Landing)**
   - Highlights nearby stops one by one while centering and halo-ringing the stop on the top ⅓ map.
-  - Press `SELECT` to open the full **Stop Detail** window with up to 10 upcoming departures, delay indicators (`LIVE +2m`, `LIVE On time`, `Scheduled`, `CANCELLED`), and expandable inline origin/trip details.
+  - Press `SELECT` to open the **Stop Detail** window with a single-line scrolling header + walking time (`Nm walk`), large matching route badges, past departures (default 5 min ago, configurable `0–60` min in **Settings**) alongside upcoming live/scheduled departures, and expandable inline origin/delay details.
 - **Expanded Interactive Touch Map (`SELECT` from Landing)**
   - Expands the map smoothly to fill the full `200×228` Pebble Time 2 screen.
   - **Touch pan & tap** (`TouchService` on `emery`): drag smoothly around Ireland (auto-fetching new streets, stops, and live vehicles as you pan), and tap any stop or live bus/train marker to inspect its live callout card.
@@ -28,9 +28,9 @@ A modern **Pebble C + PebbleKit JS** public transport companion crafted specific
 
 | Screen | `UP` | `SELECT` (Center) | `DOWN` | `BACK` | Touch (`emery`) |
 |---|---|---|---|---|---|
-| **Landing** | Open Saved Destinations (top ⅔) | Expand Full-Screen Interactive Map | Highlight & scroll Nearby List | Exit app | — |
+| **Landing** | Open **SAVED** (top ⅔) | Expand Full-Screen Interactive Map | Highlight & scroll Nearby List | Exit app | — |
 | **Nearby List** | Previous stop / back to Landing | Open Stop Detail (Full ETAs) | Next nearby stop | Return to Landing | — |
-| **Saved Destinations** | Previous destination | Get Transit Directions (or Save Location) | Next destination / back to Landing | Return to Landing | — |
+| **SAVED** | Older destination / Save Location | Get Transit Directions (or Save Location) | Newer destination / back to Landing | Return to Landing | — |
 | **Full Interactive Map** | Zoom In | Open tapped Stop ETAs / Re-center on GPS | Zoom Out | Return to Landing | Drag to pan · Tap pin for live info |
 | **Stop Detail** | Scroll up | Toggle inline origin & schedule info / Save Dest | Scroll down | Back | — |
 | **Directions** | Scroll legs up | Open Full-Screen Route Map *(Hold: next option)* | Scroll legs down | Back | Drag & tap on Route Map |

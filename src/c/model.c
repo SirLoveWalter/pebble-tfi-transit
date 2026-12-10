@@ -118,7 +118,7 @@ void model_meters_to_latlon(int16_t dx_m, int16_t dy_m,
 GColor model_mode_color(uint8_t mode) {
   switch (mode) {
     case MODE_BUS:
-      return GColorJaegerGreen;
+      return GColorDarkGreen;
     case MODE_RAIL:
       return GColorCobaltBlue;
     case MODE_TRAM:
@@ -160,8 +160,10 @@ void model_format_distance(uint16_t meters, char *buf, size_t len) {
 void model_format_eta(int16_t mins, bool cancelled, char *buf, size_t len) {
   if (cancelled) {
     snprintf(buf, len, "CANC");
-  } else if (mins < 0) {
+  } else if (mins <= ETA_UNKNOWN) {
     snprintf(buf, len, "--");
+  } else if (mins < 0) {
+    snprintf(buf, len, "%dm ago", (int)(-mins));
   } else if (mins == 0) {
     snprintf(buf, len, "DUE");
   } else if (mins < 60) {

@@ -8,9 +8,10 @@
 #define MAX_MAP_VEHICLES 28
 #define MAX_ROAD_POLYS   64
 #define MAX_ROAD_VERTS   360
-#define MAX_DETAIL_ITEMS 10
+#define MAX_DETAIL_ITEMS 24
 #define MAX_DIR_LEGS     8
 #define MAX_ROUTE_PTS    80
+#define ETA_UNKNOWN      (-999)
 
 typedef enum {
   MODE_BUS = 0,
@@ -136,6 +137,9 @@ typedef struct {
   uint8_t mode;
   int32_t lat_e5;
   int32_t lon_e5;
+  int16_t nearby_idx;
+  uint16_t walk_min;
+  uint8_t expected_count;
   uint8_t count;
   StopDetailItem items[MAX_DETAIL_ITEMS];
 } StopDetail;

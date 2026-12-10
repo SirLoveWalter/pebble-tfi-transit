@@ -35,6 +35,7 @@ var currentAnchor = {
 };
 var cachedNearby = [];
 var cachedMapStops = [];
+var lastDetailStop = null;
 
 // Reliable FIFO AppMessage queue with retry
 var sendQueue = [];
@@ -178,7 +179,7 @@ function sendNearbyStops(nearby) {
       Badge: String(it.route || "").slice(0, 9),
       Extra: (it.etaClock || "") + "|" + (it.stopCode || ""),
       RadiusM: it.distanceM || 0,
-      MetaA: typeof it.etaMins === "number" ? it.etaMins : -1,
+      MetaA: typeof it.etaMins === "number" ? it.etaMins : -999,
       MetaB: packedMetaB,
       MetaC: it.delayMin || 0,
       LatE5: toE5(it.lat),
@@ -265,29 +266,62 @@ function handleGetStopDetail(payload) {
     stopLat = cachedNearby[idx].lat;
     stopLon = cachedNearby[idx].lon;
     stopName = cachedNearby[idx].stopName;
-  } else if (stopName) {
+  } else if (lastDetailStop &&
+             transit.haversineMeters(lastDetailStop.lat, lastDetailStop.lon, stopLat, stopLon) < 35) {
+    stopId = lastDetailStop.stopId;
+    stopLat = lastDetailStop.lat;
+    stopLon = lastDetailStop.lon;
+    stopName = lastDetailStop.stopName || stopName;
+  } else {
+    var bestDist = 120;
+    var bestMatch = null;
     for (var i = 0; i < cachedMapStops.length; i++) {
-      if (cachedMapStops[i].name === stopName &&
-          transit.haversineMeters(cachedMapStops[i].lat, cachedMapStops[i].lon, stopLat, stopLon) < 120) {
-        stopId = cachedMapStops[i].stopId;
-        stopLat = cachedMapStops[i].lat;
-        stopLon = cachedMapStops[i].lon;
-        break;
+      var dMap = transit.haversineMeters(cachedMapStops[i].lat, cachedMapStops[i].lon, stopLat, stopLon);
+      if (dMap < bestDist) {
+        bestDist = dMap;
+        bestMatch = cachedMapStops[i];
       }
+    }
+    for (var j = 0; j < cachedNearby.length; j++) {
+      var dNb = transit.haversineMeters(cachedNearby[j].lat, cachedNearby[j].lon, stopLat, stopLon);
+      if (dNb < bestDist) {
+        bestDist = dNb;
+        bestMatch = cachedNearby[j];
+      }
+    }
+    if (bestMatch) {
+      stopId = bestMatch.stopId;
+      stopLat = bestMatch.lat;
+      stopLon = bestMatch.lon;
+      stopName = bestMatch.name || bestMatch.stopName || stopName;
     }
   }
 
-  transit.fetchStopDetail(stopId, stopLat, stopLon, stopName, currentAnchor.lat, currentAnchor.lon,
+  var settings = dests.getSettings();
+  var pastMinutes = settings.pastMinutes;
+
+  transit.fetchStopDetail(stopId, stopLat, stopLon, stopName, currentAnchor.lat, currentAnchor.lon, pastMinutes,
     function (err, detail) {
       if (err || !detail) {
         enqueue({ Cmd: RESP_STATUS, Status: 2, Title: "Departures unavailable" });
         return;
       }
+      if (detail.stopId) {
+        lastDetailStop = {
+          stopId: detail.stopId,
+          stopName: detail.stopName || stopName,
+          lat: detail.lat,
+          lon: detail.lon
+        };
+      }
       enqueue({
         Cmd: RESP_DETAIL_HEADER,
         Title: String(detail.stopName).slice(0, 31),
         Subtitle: String(detail.subtitle).slice(0, 31),
+        Total: detail.items.length,
+        RadiusM: detail.distanceM || 0,
         MetaA: detail.mode,
+        MetaB: detail.walkMin || 1,
         LatE5: toE5(detail.lat),
         LonE5: toE5(detail.lon)
       });
@@ -302,7 +336,7 @@ function handleGetStopDetail(payload) {
           Title: String(it.headsign || "Terminus").slice(0, 27),
           Subtitle: String(it.origin || "").slice(0, 25),
           Extra: String(it.clockStr || "").slice(0, 7),
-          MetaA: it.etaMins,
+          MetaA: typeof it.etaMins === "number" ? it.etaMins : -999,
           MetaB: packedMetaB,
           MetaC: it.delayMin || 0
         });

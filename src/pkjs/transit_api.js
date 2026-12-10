@@ -3,6 +3,7 @@
 var mapData = require("./map_data");
 
 var UA = "pebble-tfi-transit/1.0 (https://github.com/SirLoveWalter/pebble-tfi-transit)";
+var ETA_UNKNOWN = -999;
 
 // Pure-JS Europe/Dublin DST helper (last Sunday in March 01:00Z -> last Sunday in Oct 01:00Z)
 function lastSundayUtcDay(year, monthZeroIndexed) {
@@ -95,15 +96,16 @@ function httpGetJson(url, headers, timeoutMs, cb) {
   });
 }
 
-function computeStopTimeEntry(st) {
+function computeStopTimeEntry(st, allowNegative) {
   var place = st.place || {};
   var depIso = place.departure || place.arrival || place.scheduledDeparture || place.scheduledArrival || "";
   var schedIso = place.scheduledDeparture || place.scheduledArrival || depIso;
   var depMs = Date.parse(depIso);
   var schedMs = Date.parse(schedIso);
   var nowMs = Date.now();
-  var etaMins = isNaN(depMs) ? -1 : Math.max(0, Math.round((depMs - nowMs) / 60000));
-  var delayMin = (!isNaN(depMs) && !isNaN(schedMs)) ? Math.round((depMs - schedMs) / 60000) : 0;
+  var rawMins = isNaN(depMs) ? ETA_UNKNOWN : (Math.round((depMs - nowMs) / 60000) || 0);
+  var etaMins = isNaN(depMs) ? ETA_UNKNOWN : (allowNegative ? rawMins : Math.max(0, rawMins));
+  var delayMin = (!isNaN(depMs) && !isNaN(schedMs)) ? (Math.round((depMs - schedMs) / 60000) || 0) : 0;
 
   var route = st.routeShortName || st.displayName || "";
   if (!route && st.mode) {
@@ -196,20 +198,19 @@ function fetchNearbyStops(lat, lon, radiusM, cb) {
 
       var topNearby = stopList.slice(0, 12);
       runConcurrent(topNearby, 4, function (stop, idx, next) {
+        var nowIso = new Date().toISOString();
         var stUrl = "https://api.transitous.org/api/v5/stoptimes?stopId=" +
-                    encodeURIComponent(stop.stopId) + "&n=4";
+                    encodeURIComponent(stop.stopId) + "&n=6&time=" +
+                    encodeURIComponent(nowIso);
         httpGetJson(stUrl, null, 6500, function (stErr, stData) {
           var list = (!stErr && stData && stData.stopTimes) ? stData.stopTimes : [];
           var nowMs = Date.now();
           var chosen = null;
           for (var j = 0; j < list.length; j++) {
-            var entry = computeStopTimeEntry(list[j]);
-            if (!isNaN(entry.depMs) && entry.depMs < nowMs - 60000) continue;
+            var entry = computeStopTimeEntry(list[j], false);
+            if (!isNaN(entry.depMs) && entry.depMs < nowMs - 45000) continue;
             chosen = entry;
             break;
-          }
-          if (!chosen && list.length > 0) {
-            chosen = computeStopTimeEntry(list[0]);
           }
           var stopMode = normalizeMode(stop.modes[0], chosen ? chosen.route : "");
           var stopCode = (stData && stData.place && stData.place.stopCode) ||
@@ -222,7 +223,7 @@ function fetchNearbyStops(lat, lon, radiusM, cb) {
             etaClock: chosen ? chosen.clockStr : "",
             stopCode: stopCode,
             distanceM: stop._distM,
-            etaMins: chosen ? chosen.etaMins : -1,
+            etaMins: chosen ? chosen.etaMins : ETA_UNKNOWN,
             delayMin: chosen ? chosen.delayMin : 0,
             mode: chosen ? chosen.mode : stopMode,
             isLive: chosen ? chosen.isLive : false,
@@ -271,40 +272,114 @@ function fetchNearbyStops(lat, lon, radiusM, cb) {
   });
 }
 
-function fetchStopDetail(stopId, stopLat, stopLon, stopName, userLat, userLon, cb) {
+function fetchStopDetail(stopId, stopLat, stopLon, stopName, userLat, userLon, pastMinutes, cb) {
+  if (typeof pastMinutes === "function") {
+    cb = pastMinutes;
+    pastMinutes = 5;
+  }
+  var pastMin = (typeof pastMinutes === "number" && !isNaN(pastMinutes)) ? Math.round(pastMinutes) : 5;
+  if (pastMin < 0) pastMin = 0;
+  if (pastMin > 60) pastMin = 60;
+
+  function finalizeStopTimes(rawList, place, resolvedId, resolvedName, resolvedLat, resolvedLon, fallbackMode) {
+    var nowMs = Date.now();
+    var windowMs = pastMin > 0 ? (pastMin * 60000 + 30000) : 45000;
+    var startMs = nowMs - windowMs;
+    var seen = {};
+    var items = [];
+
+    for (var i = 0; i < rawList.length; i++) {
+      var entry = computeStopTimeEntry(rawList[i], true);
+      if (!isNaN(entry.depMs)) {
+        if (entry.depMs < startMs) continue;
+        if (pastMin === 0 && entry.etaMins < 0 && entry.etaMins > ETA_UNKNOWN) continue;
+        if (pastMin > 0 && entry.etaMins < -pastMin && entry.etaMins > ETA_UNKNOWN) continue;
+      }
+      var key = (isNaN(entry.depMs) ? "x" : String(entry.depMs)) + "|" + entry.route + "|" + entry.headsign;
+      if (seen[key]) continue;
+      seen[key] = true;
+      items.push(entry);
+    }
+
+    items.sort(function (a, b) {
+      var ta = isNaN(a.depMs) ? Infinity : a.depMs;
+      var tb = isNaN(b.depMs) ? Infinity : b.depMs;
+      return ta - tb;
+    });
+
+    if (items.length > 24) {
+      var past = [];
+      var future = [];
+      for (var k = 0; k < items.length; k++) {
+        if (items[k].etaMins < 0 && items[k].etaMins > ETA_UNKNOWN) {
+          past.push(items[k]);
+        } else {
+          future.push(items[k]);
+        }
+      }
+      var keepFuture = future.slice(0, Math.min(future.length, 10));
+      var maxPast = 24 - keepFuture.length;
+      var keepPast = past.slice(Math.max(0, past.length - maxPast));
+      items = keepPast.concat(keepFuture);
+    }
+
+    var latVal = place.lat || resolvedLat;
+    var lonVal = place.lon || resolvedLon;
+    var distM = haversineMeters(userLat, userLon, latVal, lonVal);
+    var walkMin = Math.max(1, Math.round(distM / 78));
+    var stopCode = place.stopCode || "";
+    var subParts = [];
+    if (stopCode) subParts.push("Stop " + stopCode);
+    subParts.push(distM < 1000 ? (distM + "m") : ((distM / 1000).toFixed(1) + "km"));
+    subParts.push(walkMin + "m walk");
+
+    cb(null, {
+      stopId: resolvedId,
+      stopName: place.name || resolvedName || "Stop",
+      subtitle: subParts.join(" · "),
+      walkMin: walkMin,
+      distanceM: distM,
+      mode: items.length > 0 ? items[0].mode : fallbackMode,
+      lat: latVal,
+      lon: lonVal,
+      items: items
+    });
+  }
+
   function loadStopTimes(resolvedId, resolvedName, resolvedLat, resolvedLon, fallbackMode) {
+    var nowMs = Date.now();
+    var startMs = nowMs - (pastMin > 0 ? pastMin * 60000 : 30000);
+    var startIso = new Date(startMs).toISOString();
+    var queryN = Math.min(40, Math.max(20, 14 + pastMin * 3));
     var url = "https://api.transitous.org/api/v5/stoptimes?stopId=" +
-              encodeURIComponent(resolvedId) + "&n=10";
+              encodeURIComponent(resolvedId) + "&time=" + encodeURIComponent(startIso) +
+              "&n=" + queryN;
     httpGetJson(url, null, 7500, function (err, data) {
       if (err || !data) {
         cb(err || new Error("No stop times"));
         return;
       }
       var place = data.place || {};
-      var items = [];
-      var nowMs = Date.now();
       var raw = data.stopTimes || [];
-      for (var i = 0; i < raw.length && items.length < 10; i++) {
-        var entry = computeStopTimeEntry(raw[i]);
-        if (!isNaN(entry.depMs) && entry.depMs < nowMs - 60000) continue;
-        items.push(entry);
+      var hasUpcoming = false;
+      for (var i = 0; i < raw.length; i++) {
+        var e = computeStopTimeEntry(raw[i], true);
+        if (e.etaMins >= 0) {
+          hasUpcoming = true;
+          break;
+        }
       }
-      var distM = haversineMeters(userLat, userLon, resolvedLat, resolvedLon);
-      var walkMin = Math.max(1, Math.round(distM / 78));
-      var stopCode = place.stopCode || "";
-      var subParts = [];
-      if (stopCode) subParts.push("Stop " + stopCode);
-      subParts.push(distM < 1000 ? (distM + "m") : ((distM / 1000).toFixed(1) + "km"));
-      subParts.push(walkMin + "m walk");
-
-      cb(null, {
-        stopName: place.name || resolvedName || "Stop",
-        subtitle: subParts.join(" · "),
-        mode: items.length > 0 ? items[0].mode : fallbackMode,
-        lat: place.lat || resolvedLat,
-        lon: place.lon || resolvedLon,
-        items: items
-      });
+      if (pastMin > 0 && raw.length >= queryN && !hasUpcoming) {
+        var nowUrl = "https://api.transitous.org/api/v5/stoptimes?stopId=" +
+                     encodeURIComponent(resolvedId) + "&time=" + encodeURIComponent(new Date().toISOString()) +
+                     "&n=14";
+        httpGetJson(nowUrl, null, 6500, function (err2, data2) {
+          var combined = (!err2 && data2 && data2.stopTimes) ? raw.concat(data2.stopTimes) : raw;
+          finalizeStopTimes(combined, place, resolvedId, resolvedName, resolvedLat, resolvedLon, fallbackMode);
+        });
+        return;
+      }
+      finalizeStopTimes(raw, place, resolvedId, resolvedName, resolvedLat, resolvedLon, fallbackMode);
     });
   }
 
