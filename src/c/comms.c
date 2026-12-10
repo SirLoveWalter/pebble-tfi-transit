@@ -8,6 +8,7 @@ typedef struct {
   uint8_t cmd;
   int16_t index;
   int16_t meta_a;
+  int16_t meta_b;
   int32_t lat_e5;
   int32_t lon_e5;
   uint16_t radius_m;
@@ -97,8 +98,11 @@ static void dispatch_next(void) {
       msg->cmd == CMD_GET_DIRECTIONS || msg->cmd == CMD_SAVE_DESTINATION) {
     dict_write_int32(out, MESSAGE_KEY_Index, msg->index);
   }
-  if (msg->meta_a != 0 || msg->cmd == CMD_GET_DIRECTIONS) {
+  if (msg->meta_a != 0 || msg->cmd == CMD_GET_DIRECTIONS || msg->cmd == CMD_SAVE_STOP) {
     dict_write_int32(out, MESSAGE_KEY_MetaA, msg->meta_a);
+  }
+  if (msg->meta_b != 0 || msg->cmd == CMD_SAVE_STOP) {
+    dict_write_int32(out, MESSAGE_KEY_MetaB, msg->meta_b);
   }
   if (msg->lat_e5 != 0 || msg->lon_e5 != 0) {
     dict_write_int32(out, MESSAGE_KEY_LatE5, msg->lat_e5);
@@ -128,7 +132,7 @@ static void dispatch_next(void) {
 static void enqueue_msg(const OutboxMsg *msg) {
   // Replace duplicate pending command of same type (except save) to prevent stale backlog
   if (msg->cmd == CMD_FETCH_MAP_REGION || msg->cmd == CMD_REFRESH_VEHICLES ||
-      msg->cmd == CMD_INIT_SYNC) {
+      msg->cmd == CMD_INIT_SYNC || msg->cmd == CMD_REFRESH_SAVED_STOPS) {
     for (uint8_t i = 0; i < s_q_count; i++) {
       uint8_t pos = (uint8_t)((s_q_head + i) % OUTBOX_QUEUE_SIZE);
       // Skip slot 0 if currently in flight
@@ -326,6 +330,38 @@ static void handle_route_poly_blob(DictionaryIterator *iter, AppState *st) {
   }
 }
 
+static void parse_stop_item(DictionaryIterator *iter, NearbyItem *it, const AppState *st) {
+  memset(it, 0, sizeof(*it));
+  safe_copy_str(it->stop_name, sizeof(it->stop_name), get_str(iter, MESSAGE_KEY_Title));
+  safe_copy_str(it->headsign, sizeof(it->headsign), get_str(iter, MESSAGE_KEY_Subtitle));
+  safe_copy_str(it->route, sizeof(it->route), get_str(iter, MESSAGE_KEY_Badge));
+
+  // Extra encoded as "HH:MM|stopCode"
+  const char *extra = get_str(iter, MESSAGE_KEY_Extra);
+  if (extra) {
+    const char *sep = strchr(extra, '|');
+    if (sep) {
+      size_t c_len = (size_t)(sep - extra);
+      safe_copy_bytes(it->eta_clock, sizeof(it->eta_clock), (const uint8_t *)extra, c_len);
+      safe_copy_str(it->stop_code, sizeof(it->stop_code), sep + 1);
+    } else {
+      safe_copy_str(it->eta_clock, sizeof(it->eta_clock), extra);
+    }
+  }
+
+  int32_t dist_raw = get_int(iter, MESSAGE_KEY_RadiusM, 0);
+  it->distance_m = (dist_raw > 0) ? (uint32_t)dist_raw : 0U;
+  it->eta_mins = (int16_t)get_int(iter, MESSAGE_KEY_MetaA, ETA_UNKNOWN);
+  int32_t packed_meta = get_int(iter, MESSAGE_KEY_MetaB, 0);
+  // MetaB packs: mode (bits 0..3), is_live (bit 4), cancelled (bit 5)
+  it->mode = (uint8_t)(packed_meta & 0x0F);
+  it->is_live = ((packed_meta >> 4) & 1) != 0;
+  it->cancelled = ((packed_meta >> 5) & 1) != 0;
+  it->delay_min = (int8_t)get_int(iter, MESSAGE_KEY_MetaC, 0);
+  it->lat_e5 = get_int(iter, MESSAGE_KEY_LatE5, st->user_lat_e5);
+  it->lon_e5 = get_int(iter, MESSAGE_KEY_LonE5, st->user_lon_e5);
+}
+
 static void inbox_received_cb(DictionaryIterator *iter, void *context) {
   AppState *st = model_get();
   st->js_ready = true;
@@ -361,36 +397,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
       int32_t idx = get_int(iter, MESSAGE_KEY_Index, -1);
       int32_t total = get_int(iter, MESSAGE_KEY_Total, 0);
       if (idx >= 0 && idx < MAX_NEARBY) {
-        NearbyItem *it = &st->nearby[idx];
-        memset(it, 0, sizeof(*it));
-        safe_copy_str(it->stop_name, sizeof(it->stop_name), get_str(iter, MESSAGE_KEY_Title));
-        safe_copy_str(it->headsign, sizeof(it->headsign), get_str(iter, MESSAGE_KEY_Subtitle));
-        safe_copy_str(it->route, sizeof(it->route), get_str(iter, MESSAGE_KEY_Badge));
-
-        // Extra encoded as "HH:MM|stopCode"
-        const char *extra = get_str(iter, MESSAGE_KEY_Extra);
-        if (extra) {
-          const char *sep = strchr(extra, '|');
-          if (sep) {
-            size_t c_len = (size_t)(sep - extra);
-            safe_copy_bytes(it->eta_clock, sizeof(it->eta_clock), (const uint8_t *)extra, c_len);
-            safe_copy_str(it->stop_code, sizeof(it->stop_code), sep + 1);
-          } else {
-            safe_copy_str(it->eta_clock, sizeof(it->eta_clock), extra);
-          }
-        }
-
-        it->distance_m = (uint16_t)get_int(iter, MESSAGE_KEY_RadiusM, 0);
-        it->eta_mins = (int16_t)get_int(iter, MESSAGE_KEY_MetaA, ETA_UNKNOWN);
-        int32_t packed_meta = get_int(iter, MESSAGE_KEY_MetaB, 0);
-        // MetaB packs: mode (bits 0..3), is_live (bit 4), cancelled (bit 5)
-        it->mode = (uint8_t)(packed_meta & 0x0F);
-        it->is_live = ((packed_meta >> 4) & 1) != 0;
-        it->cancelled = ((packed_meta >> 5) & 1) != 0;
-        it->delay_min = (int8_t)get_int(iter, MESSAGE_KEY_MetaC, 0);
-        it->lat_e5 = get_int(iter, MESSAGE_KEY_LatE5, st->user_lat_e5);
-        it->lon_e5 = get_int(iter, MESSAGE_KEY_LonE5, st->user_lon_e5);
-
+        parse_stop_item(iter, &st->nearby[idx], st);
         if ((uint8_t)(idx + 1) > st->nearby_count) {
           st->nearby_count = (uint8_t)(idx + 1);
         }
@@ -398,6 +405,36 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
           st->nearby_loading = false;
         }
         flags |= UPDATE_NEARBY;
+      }
+      break;
+    }
+
+    case RESP_SAVED_STOP_BEGIN: {
+      int32_t total = get_int(iter, MESSAGE_KEY_Total, 0);
+      if (total <= 0) {
+        st->saved_stop_count = 0;
+        model_save_saved_stops();
+        flags |= UPDATE_SAVED_STOPS;
+      } else if (total < (int32_t)st->saved_stop_count) {
+        st->saved_stop_count = (uint8_t)total;
+        flags |= UPDATE_SAVED_STOPS;
+      }
+      break;
+    }
+
+    case RESP_SAVED_STOP_ITEM: {
+      int32_t idx = get_int(iter, MESSAGE_KEY_Index, -1);
+      int32_t total = get_int(iter, MESSAGE_KEY_Total, 0);
+      if (idx >= 0 && idx < MAX_SAVED_STOPS) {
+        parse_stop_item(iter, &st->saved_stops[idx], st);
+        if ((uint8_t)(idx + 1) > st->saved_stop_count) {
+          st->saved_stop_count = (uint8_t)(idx + 1);
+        }
+        if (total > 0 && (idx + 1) >= total) {
+          st->saved_stop_count = (uint8_t)(total < MAX_SAVED_STOPS ? total : MAX_SAVED_STOPS);
+          model_save_saved_stops();
+        }
+        flags |= UPDATE_SAVED_STOPS;
       }
       break;
     }
@@ -459,6 +496,7 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
                     get_str(iter, MESSAGE_KEY_Subtitle));
       st->detail.mode = (uint8_t)get_int(iter, MESSAGE_KEY_MetaA, MODE_BUS);
       st->detail.walk_min = (uint16_t)get_int(iter, MESSAGE_KEY_MetaB, st->detail.walk_min);
+      st->detail.is_saved = (get_int(iter, MESSAGE_KEY_MetaC, 0) != 0);
       st->detail.expected_count = (uint8_t)get_int(iter, MESSAGE_KEY_Total, 0);
       st->detail.lat_e5 = get_int(iter, MESSAGE_KEY_LatE5, st->user_lat_e5);
       st->detail.lon_e5 = get_int(iter, MESSAGE_KEY_LonE5, st->user_lon_e5);
@@ -630,6 +668,7 @@ void comms_request_stop_detail(int16_t nearby_idx, const char *stop_name,
   safe_copy_str(st->detail.stop_name, sizeof(st->detail.stop_name), stop_name ? stop_name : "Stop");
   st->detail.lat_e5 = lat_e5;
   st->detail.lon_e5 = lon_e5;
+  st->detail.is_saved = model_is_stop_saved(stop_name, lat_e5, lon_e5);
 
   int16_t dx_m = 0, dy_m = 0;
   model_latlon_to_meters(lat_e5, lon_e5, st->user_lat_e5, st->user_lon_e5, &dx_m, &dy_m);
@@ -677,5 +716,23 @@ void comms_request_save_dest(bool is_current_loc, const char *name,
   msg.lon_e5 = lon_e5;
   safe_copy_str(msg.title, sizeof(msg.title), name ? name : "");
   safe_copy_str(msg.subtitle, sizeof(msg.subtitle), subtitle ? subtitle : "");
+  enqueue_msg(&msg);
+}
+
+void comms_request_save_stop(bool save, const char *stop_name, uint8_t mode,
+                             int32_t lat_e5, int32_t lon_e5) {
+  OutboxMsg msg = {0};
+  msg.cmd = CMD_SAVE_STOP;
+  msg.meta_a = save ? 1 : 0;
+  msg.meta_b = (int16_t)mode;
+  msg.lat_e5 = lat_e5;
+  msg.lon_e5 = lon_e5;
+  safe_copy_str(msg.title, sizeof(msg.title), stop_name ? stop_name : "");
+  enqueue_msg(&msg);
+}
+
+void comms_request_refresh_saved_stops(void) {
+  OutboxMsg msg = {0};
+  msg.cmd = CMD_REFRESH_SAVED_STOPS;
   enqueue_msg(&msg);
 }

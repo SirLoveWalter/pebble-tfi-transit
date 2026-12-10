@@ -31,6 +31,7 @@ typedef struct {
   uint8_t zoom_idx;
   int16_t highlighted_nearby_idx;
   int16_t highlighted_dest_idx;
+  int16_t highlighted_saved_stop_idx;
   MapSelection selection;
 
   // Floating city/distance pill & horizontal marquee scroll state
@@ -120,6 +121,14 @@ static void update_badge_layout(MapLayer *map_layer) {
       data->highlighted_nearby_idx >= 0 &&
       data->highlighted_nearby_idx < (int16_t)st->nearby_count) {
     model_format_distance(st->nearby[data->highlighted_nearby_idx].distance_m,
+                          new_text, sizeof(new_text));
+    fill = GColorBlack;
+    border = GColorOrange;
+    fg = GColorChromeYellow;
+  } else if (data->mode == MAP_MODE_BOTTOM_PASSIVE &&
+             data->highlighted_saved_stop_idx >= 0 &&
+             data->highlighted_saved_stop_idx < (int16_t)st->saved_stop_count) {
+    model_format_distance(st->saved_stops[data->highlighted_saved_stop_idx].distance_m,
                           new_text, sizeof(new_text));
     fill = GColorBlack;
     border = GColorOrange;
@@ -406,51 +415,76 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, const MapLayer
   graphics_fill_circle(ctx, end_pt, 2);
 }
 
+static void draw_stop_marker(GContext *ctx, GPoint pt, uint8_t mode, bool compact, bool is_highlighted) {
+  int16_t r_bus = compact ? 3 : 5;
+  if (is_highlighted) {
+    graphics_context_set_fill_color(ctx, GColorChromeYellow);
+    graphics_fill_circle(ctx, pt, r_bus + 5);
+    graphics_context_set_stroke_color(ctx, GColorOrange);
+    graphics_context_set_stroke_width(ctx, 2);
+    graphics_draw_circle(ctx, pt, r_bus + 5);
+  }
+
+  GColor fill = model_mode_color(mode);
+  if (mode == MODE_RAIL) {
+    int16_t sz = compact ? 6 : 8;
+    GRect sq = GRect(pt.x - sz / 2, pt.y - sz / 2, sz, sz);
+    graphics_context_set_fill_color(ctx, fill);
+    graphics_fill_rect(ctx, sq, 1, GCornersAll);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_context_set_stroke_width(ctx, 1);
+    graphics_draw_rect(ctx, sq);
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_circle(ctx, pt, 1);
+  } else {
+    graphics_context_set_fill_color(ctx, fill);
+    graphics_fill_circle(ctx, pt, r_bus);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_context_set_stroke_width(ctx, 1);
+    graphics_draw_circle(ctx, pt, r_bus);
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_circle(ctx, pt, 1);
+  }
+}
+
 static void draw_stops(GContext *ctx, const AppState *st, const MapLayerData *data, GRect bounds,
                        int16_t cam_dx_m, int16_t cam_dy_m, uint16_t scale_x16) {
   int16_t hw = bounds.size.w / 2;
   int16_t hh = bounds.size.h / 2;
   bool compact = (data->mode != MAP_MODE_FULL_EXPLORE && data->mode != MAP_MODE_FULL_ROUTE);
-  int16_t r_bus = compact ? 3 : 5;
 
   for (uint8_t i = 0; i < st->map_stop_count; i++) {
     const MapStop *ms = &st->map_stops[i];
     GPoint pt = project_point(ms->dx_m, ms->dy_m, cam_dx_m, cam_dy_m, scale_x16, hw, hh);
     if (!point_in_rect(pt, bounds, 12)) continue;
 
-    bool is_highlighted = (data->mode == MAP_MODE_TOP_PASSIVE &&
-                           data->highlighted_nearby_idx >= 0 &&
-                           ms->nearby_idx == data->highlighted_nearby_idx) ||
-                          (data->selection.has_selection && !data->selection.is_vehicle &&
+    bool is_highlighted = (data->selection.has_selection && !data->selection.is_vehicle &&
                            data->selection.index == (int16_t)i);
+    draw_stop_marker(ctx, pt, ms->mode, compact, is_highlighted);
+  }
 
-    if (is_highlighted) {
-      graphics_context_set_fill_color(ctx, GColorChromeYellow);
-      graphics_fill_circle(ctx, pt, r_bus + 5);
-      graphics_context_set_stroke_color(ctx, GColorOrange);
-      graphics_context_set_stroke_width(ctx, 2);
-      graphics_draw_circle(ctx, pt, r_bus + 5);
+  // Draw highlighted nearby or saved stop on top directly from coordinates
+  if (data->mode == MAP_MODE_TOP_PASSIVE &&
+      data->highlighted_nearby_idx >= 0 &&
+      data->highlighted_nearby_idx < (int16_t)st->nearby_count) {
+    const NearbyItem *it = &st->nearby[data->highlighted_nearby_idx];
+    int16_t dx_m = 0, dy_m = 0;
+    model_latlon_to_meters(it->lat_e5, it->lon_e5,
+                           data->center_lat_e5, data->center_lon_e5, &dx_m, &dy_m);
+    GPoint pt = project_point(dx_m, dy_m, 0, 0, scale_x16, hw, hh);
+    if (point_in_rect(pt, bounds, 12)) {
+      draw_stop_marker(ctx, pt, it->mode, compact, true);
     }
-
-    GColor fill = model_mode_color(ms->mode);
-    if (ms->mode == MODE_RAIL) {
-      int16_t sz = compact ? 6 : 8;
-      GRect sq = GRect(pt.x - sz / 2, pt.y - sz / 2, sz, sz);
-      graphics_context_set_fill_color(ctx, fill);
-      graphics_fill_rect(ctx, sq, 1, GCornersAll);
-      graphics_context_set_stroke_color(ctx, GColorBlack);
-      graphics_context_set_stroke_width(ctx, 1);
-      graphics_draw_rect(ctx, sq);
-      graphics_context_set_fill_color(ctx, GColorWhite);
-      graphics_fill_circle(ctx, pt, 1);
-    } else {
-      graphics_context_set_fill_color(ctx, fill);
-      graphics_fill_circle(ctx, pt, r_bus);
-      graphics_context_set_stroke_color(ctx, GColorBlack);
-      graphics_context_set_stroke_width(ctx, 1);
-      graphics_draw_circle(ctx, pt, r_bus);
-      graphics_context_set_fill_color(ctx, GColorWhite);
-      graphics_fill_circle(ctx, pt, 1);
+  } else if (data->mode == MAP_MODE_BOTTOM_PASSIVE &&
+             data->highlighted_saved_stop_idx >= 0 &&
+             data->highlighted_saved_stop_idx < (int16_t)st->saved_stop_count) {
+    const NearbyItem *ss = &st->saved_stops[data->highlighted_saved_stop_idx];
+    int16_t dx_m = 0, dy_m = 0;
+    model_latlon_to_meters(ss->lat_e5, ss->lon_e5,
+                           data->center_lat_e5, data->center_lon_e5, &dx_m, &dy_m);
+    GPoint pt = project_point(dx_m, dy_m, 0, 0, scale_x16, hw, hh);
+    if (point_in_rect(pt, bounds, 12)) {
+      draw_stop_marker(ctx, pt, ss->mode, compact, true);
     }
   }
 }
@@ -740,6 +774,7 @@ MapLayer *map_layer_create(GRect frame) {
   data->zoom_idx = 1;
   data->highlighted_nearby_idx = -1;
   data->highlighted_dest_idx = -1;
+  data->highlighted_saved_stop_idx = -1;
   data->is_active = true;
   data->marquee_dir = 1;
   layer_set_update_proc(layer, map_layer_update_proc);
@@ -798,6 +833,19 @@ void map_layer_set_highlighted_nearby(MapLayer *map_layer, int16_t nearby_idx) {
 
 void map_layer_set_highlighted_dest(MapLayer *map_layer, int16_t dest_idx) {
   get_data(map_layer)->highlighted_dest_idx = dest_idx;
+  update_badge_layout(map_layer);
+  layer_mark_dirty(map_layer);
+}
+
+void map_layer_set_highlighted_saved_stop(MapLayer *map_layer, int16_t saved_stop_idx) {
+  MapLayerData *data = get_data(map_layer);
+  data->highlighted_saved_stop_idx = saved_stop_idx;
+  AppState *st = model_get();
+  if (saved_stop_idx >= 0 && saved_stop_idx < (int16_t)st->saved_stop_count) {
+    data->center_lat_e5 = st->saved_stops[saved_stop_idx].lat_e5;
+    data->center_lon_e5 = st->saved_stops[saved_stop_idx].lon_e5;
+    data->initialized_center = true;
+  }
   update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
 }

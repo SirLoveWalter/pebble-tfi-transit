@@ -178,6 +178,97 @@ function queryTransitousMapStops(lat, lon, radiusM, cb) {
   });
 }
 
+function fetchStopSummary(stop, distM, cb) {
+  function queryWithId(resolvedId, resolvedName, resolvedLat, resolvedLon, fallbackModes) {
+    var nowIso = new Date().toISOString();
+    var stUrl = "https://api.transitous.org/api/v5/stoptimes?stopId=" +
+                encodeURIComponent(resolvedId) + "&n=6&time=" +
+                encodeURIComponent(nowIso);
+    httpGetJson(stUrl, null, 6500, function (stErr, stData) {
+      var list = (!stErr && stData && stData.stopTimes) ? stData.stopTimes : [];
+      var nowMs = Date.now();
+      var chosen = null;
+      for (var j = 0; j < list.length; j++) {
+        var entry = computeStopTimeEntry(list[j], false);
+        if (!isNaN(entry.depMs) && entry.depMs < nowMs - 45000) continue;
+        chosen = entry;
+        break;
+      }
+      var fallbackMode = (fallbackModes && fallbackModes.length > 0)
+                           ? normalizeMode(fallbackModes[0], chosen ? chosen.route : "")
+                           : (typeof stop.mode === "number" ? stop.mode : 0);
+      var stopCode = (stData && stData.place && stData.place.stopCode) ||
+                     (chosen && chosen.stopCode) || stop.stopCode || "";
+      cb({
+        stopId: resolvedId,
+        stopName: (stData && stData.place && stData.place.name) || resolvedName || "Stop",
+        headsign: chosen ? chosen.headsign : "",
+        route: chosen ? chosen.route : "",
+        etaClock: chosen ? chosen.clockStr : "",
+        stopCode: stopCode,
+        distanceM: distM,
+        etaMins: chosen ? chosen.etaMins : ETA_UNKNOWN,
+        delayMin: chosen ? chosen.delayMin : 0,
+        mode: chosen ? chosen.mode : fallbackMode,
+        isLive: chosen ? chosen.isLive : false,
+        cancelled: chosen ? chosen.cancelled : false,
+        lat: (stData && stData.place && typeof stData.place.lat === "number") ? stData.place.lat : resolvedLat,
+        lon: (stData && stData.place && typeof stData.place.lon === "number") ? stData.place.lon : resolvedLon
+      });
+    });
+  }
+
+  var baseName = stop.stopName || stop.name || "Stop";
+  if (stop.stopId) {
+    queryWithId(stop.stopId, baseName, stop.lat, stop.lon, stop.modes);
+    return;
+  }
+
+  queryTransitousMapStops(stop.lat, stop.lon, 250, function (err, rawStops) {
+    if (!err && Array.isArray(rawStops)) {
+      var valid = rawStops.filter(function (s) {
+        return s && s.stopId && s.modes && s.modes.length > 0 &&
+               typeof s.lat === "number" && typeof s.lon === "number";
+      });
+      if (valid.length > 0) {
+        var targetName = String(baseName).trim().toLowerCase();
+        for (var vi = 0; vi < valid.length; vi++) {
+          valid[vi]._d = haversineMeters(stop.lat, stop.lon, valid[vi].lat, valid[vi].lon);
+        }
+        valid.sort(function (a, b) {
+          if (targetName) {
+            var na = String(a.name || "").trim().toLowerCase();
+            var nb = String(b.name || "").trim().toLowerCase();
+            var ma = (a._d <= 60 && (na === targetName || na.indexOf(targetName) === 0 || targetName.indexOf(na) === 0)) ? 0 : 1;
+            var mb = (b._d <= 60 && (nb === targetName || nb.indexOf(targetName) === 0 || targetName.indexOf(nb) === 0)) ? 0 : 1;
+            if (ma !== mb) return ma - mb;
+          }
+          return a._d - b._d;
+        });
+        var best = valid[0];
+        queryWithId(best.stopId, best.name || baseName, best.lat, best.lon, best.modes);
+        return;
+      }
+    }
+    cb({
+      stopId: "",
+      stopName: baseName,
+      headsign: "",
+      route: "",
+      etaClock: "",
+      stopCode: stop.stopCode || "",
+      distanceM: distM,
+      etaMins: ETA_UNKNOWN,
+      delayMin: 0,
+      mode: typeof stop.mode === "number" ? stop.mode : 0,
+      isLive: false,
+      cancelled: false,
+      lat: stop.lat,
+      lon: stop.lon
+    });
+  });
+}
+
 function fetchNearbyStops(lat, lon, radiusM, cb, onStopsReady) {
   var initialR = radiusM || 900;
   queryTransitousMapStops(lat, lon, initialR, function (err, rawStops) {
@@ -216,40 +307,7 @@ function fetchNearbyStops(lat, lon, radiusM, cb, onStopsReady) {
 
       var topNearby = stopList.slice(0, 12);
       runConcurrent(topNearby, 4, function (stop, idx, next) {
-        var nowIso = new Date().toISOString();
-        var stUrl = "https://api.transitous.org/api/v5/stoptimes?stopId=" +
-                    encodeURIComponent(stop.stopId) + "&n=6&time=" +
-                    encodeURIComponent(nowIso);
-        httpGetJson(stUrl, null, 6500, function (stErr, stData) {
-          var list = (!stErr && stData && stData.stopTimes) ? stData.stopTimes : [];
-          var nowMs = Date.now();
-          var chosen = null;
-          for (var j = 0; j < list.length; j++) {
-            var entry = computeStopTimeEntry(list[j], false);
-            if (!isNaN(entry.depMs) && entry.depMs < nowMs - 45000) continue;
-            chosen = entry;
-            break;
-          }
-          var stopMode = normalizeMode(stop.modes[0], chosen ? chosen.route : "");
-          var stopCode = (stData && stData.place && stData.place.stopCode) ||
-                         (chosen && chosen.stopCode) || "";
-          next({
-            stopId: stop.stopId,
-            stopName: stop.name || "Stop",
-            headsign: chosen ? chosen.headsign : "",
-            route: chosen ? chosen.route : "",
-            etaClock: chosen ? chosen.clockStr : "",
-            stopCode: stopCode,
-            distanceM: stop._distM,
-            etaMins: chosen ? chosen.etaMins : ETA_UNKNOWN,
-            delayMin: chosen ? chosen.delayMin : 0,
-            mode: chosen ? chosen.mode : stopMode,
-            isLive: chosen ? chosen.isLive : false,
-            cancelled: chosen ? chosen.cancelled : false,
-            lat: stop.lat,
-            lon: stop.lon
-          });
-        });
+        fetchStopSummary(stop, stop._distM, next);
       }, function (nearbyItems) {
         var nearbyById = {};
         for (var k = 0; k < nearbyItems.length; k++) {
@@ -287,6 +345,35 @@ function fetchNearbyStops(lat, lon, radiusM, cb, onStopsReady) {
     } else {
       processStops(valid);
     }
+  });
+}
+
+function fetchSavedStopsLive(savedList, userLat, userLon, cb) {
+  var list = (savedList || []).slice(0, 8);
+  if (list.length === 0) {
+    cb(null, []);
+    return;
+  }
+  var sorted = [];
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i];
+    if (!s || typeof s.lat !== "number" || typeof s.lon !== "number") continue;
+    var distM = haversineMeters(userLat, userLon, s.lat, s.lon);
+    sorted.push({
+      stopId: s.stopId || "",
+      stopName: s.stopName || s.name || "Stop",
+      stopCode: s.stopCode || "",
+      mode: typeof s.mode === "number" ? s.mode : 0,
+      lat: s.lat,
+      lon: s.lon,
+      _distM: distM
+    });
+  }
+  sorted.sort(function (a, b) { return a._distM - b._distM; });
+  runConcurrent(sorted, 4, function (stop, idx, next) {
+    fetchStopSummary(stop, stop._distM, next);
+  }, function (items) {
+    cb(null, items);
   });
 }
 
@@ -388,6 +475,7 @@ function fetchStopDetail(stopId, stopLat, stopLon, stopName, userLat, userLon, p
     cb(null, {
       stopId: resolvedId,
       stopName: place.name || resolvedName || "Stop",
+      stopCode: stopCode,
       subtitle: subParts.join(" · "),
       walkMin: walkMin,
       distanceM: distM,
@@ -721,6 +809,7 @@ module.exports = {
   haversineMeters: haversineMeters,
   normalizeMode: normalizeMode,
   fetchNearbyStops: fetchNearbyStops,
+  fetchSavedStopsLive: fetchSavedStopsLive,
   fetchMapStopsOnly: fetchMapStopsOnly,
   fetchStopDetail: fetchStopDetail,
   fetchLiveVehicles: fetchLiveVehicles,

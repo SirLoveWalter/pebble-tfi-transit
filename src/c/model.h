@@ -4,6 +4,7 @@
 
 #define MAX_NEARBY       12
 #define MAX_DESTINATIONS 8
+#define MAX_SAVED_STOPS  8
 #define MAX_MAP_STOPS    40
 #define MAX_MAP_VEHICLES 28
 #define MAX_ROAD_POLYS   160
@@ -48,6 +49,8 @@ typedef enum {
   CMD_GET_DIRECTIONS = 4,
   CMD_SAVE_DESTINATION = 5,
   CMD_REFRESH_VEHICLES = 6,
+  CMD_SAVE_STOP = 7,
+  CMD_REFRESH_SAVED_STOPS = 8,
 
   RESP_LOCATION = 10,
   RESP_NEARBY_BEGIN = 11,
@@ -62,7 +65,9 @@ typedef enum {
   RESP_DIR_HEADER = 20,
   RESP_DIR_LEG = 21,
   RESP_ROUTE_POLY = 22,
-  RESP_STATUS = 23
+  RESP_STATUS = 23,
+  RESP_SAVED_STOP_BEGIN = 24,
+  RESP_SAVED_STOP_ITEM = 25
 } AppCmd;
 
 typedef struct {
@@ -71,7 +76,7 @@ typedef struct {
   char route[10];
   char eta_clock[8];
   char stop_code[10];
-  uint16_t distance_m;
+  uint32_t distance_m;
   int16_t eta_mins;
   int8_t delay_min;
   uint8_t mode;
@@ -135,6 +140,7 @@ typedef struct {
 
 typedef struct {
   bool loading;
+  bool is_saved;
   char stop_name[32];
   char subtitle[32];
   uint8_t mode;
@@ -198,9 +204,13 @@ typedef struct {
   bool nearby_loading;
   NearbyItem nearby[MAX_NEARBY];
 
-  // Saved destinations
+  // Saved destinations (stored newest-first; index dest_count-1 = oldest)
   uint8_t dest_count;
   SavedDest dests[MAX_DESTINATIONS];
+
+  // Saved stops (ordered by proximity ascending: index 0 = nearest)
+  uint8_t saved_stop_count;
+  NearbyItem saved_stops[MAX_SAVED_STOPS];
 
   // Live map primitives
   uint8_t map_stop_count;
@@ -228,6 +238,9 @@ void model_init(void);
 AppState *model_get(void);
 void model_save_destinations(void);
 void model_load_destinations(void);
+void model_save_saved_stops(void);
+void model_load_saved_stops(void);
+bool model_is_stop_saved(const char *stop_name, int32_t lat_e5, int32_t lon_e5);
 
 void model_latlon_to_meters(int32_t lat_e5, int32_t lon_e5,
                             int32_t orig_lat_e5, int32_t orig_lon_e5,
@@ -238,5 +251,5 @@ void model_meters_to_latlon(int16_t dx_m, int16_t dy_m,
 
 GColor model_mode_color(uint8_t mode);
 const char *model_mode_short(uint8_t mode);
-void model_format_distance(uint16_t meters, char *buf, size_t len);
+void model_format_distance(uint32_t meters, char *buf, size_t len);
 void model_format_eta(int16_t mins, bool cancelled, char *buf, size_t len);

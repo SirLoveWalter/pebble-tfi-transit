@@ -27,6 +27,7 @@ MapLayerMode map_layer_get_mode(MapLayer *map_layer);
 
 void map_layer_set_highlighted_nearby(MapLayer *map_layer, int16_t nearby_idx);
 void map_layer_set_highlighted_dest(MapLayer *map_layer, int16_t dest_idx);
+void map_layer_set_highlighted_saved_stop(MapLayer *map_layer, int16_t saved_stop_idx);
 
 void map_layer_center_on_user(MapLayer *map_layer);
 void map_layer_center_on_route(MapLayer *map_layer);

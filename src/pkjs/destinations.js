@@ -3,8 +3,10 @@
 var transit = require("./transit_api");
 
 var DEST_KEY = "tfi_destinations_v1";
+var SAVED_STOPS_KEY = "tfi_saved_stops_v1";
 var SETTINGS_KEY = "tfi_settings_v1";
 var MAX_DESTS = 8;
+var MAX_SAVED_STOPS = 8;
 
 var _memStore = {};
 
@@ -172,11 +174,122 @@ function getDestinationsWithDistance(userLat, userLon) {
   return out;
 }
 
+function stopNameMatches(a, b) {
+  var na = String(a || "").trim().toLowerCase();
+  var nb = String(b || "").trim().toLowerCase();
+  if (!na || !nb) return false;
+  return na === nb || na.indexOf(nb) === 0 || nb.indexOf(na) === 0;
+}
+
+function sanitizeStopEntry(s) {
+  if (!s || typeof s.lat !== "number" || typeof s.lon !== "number" ||
+      isNaN(s.lat) || isNaN(s.lon)) {
+    return null;
+  }
+  return {
+    stopId: s.stopId ? String(s.stopId) : "",
+    stopName: String(s.stopName || s.name || "Stop").slice(0, 29),
+    stopCode: String(s.stopCode || "").slice(0, 9),
+    mode: typeof s.mode === "number" ? s.mode : 0,
+    lat: s.lat,
+    lon: s.lon
+  };
+}
+
+function loadSavedStops() {
+  var raw = readStorage(SAVED_STOPS_KEY);
+  if (!raw) return [];
+  try {
+    var list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    for (var i = 0; i < list.length && out.length < MAX_SAVED_STOPS; i++) {
+      var clean = sanitizeStopEntry(list[i]);
+      if (clean) out.push(clean);
+    }
+    return out;
+  } catch (e) {}
+  return [];
+}
+
+function saveSavedStops(list) {
+  var clean = [];
+  var arr = Array.isArray(list) ? list : [];
+  for (var i = 0; i < arr.length && clean.length < MAX_SAVED_STOPS; i++) {
+    var item = sanitizeStopEntry(arr[i]);
+    if (item) clean.push(item);
+  }
+  writeStorage(SAVED_STOPS_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+function stopMatchesEntry(entry, stopId, stopName, lat, lon) {
+  if (!entry) return false;
+  if (entry.stopId && stopId && String(entry.stopId) === String(stopId)) {
+    return true;
+  }
+  var d = transit.haversineMeters(entry.lat, entry.lon, lat, lon);
+  if (d < 15) return true;
+  if (d < 40 && stopNameMatches(entry.stopName || entry.name, stopName)) {
+    return true;
+  }
+  return false;
+}
+
+function isStopSaved(stopId, stopName, lat, lon) {
+  var list = loadSavedStops();
+  for (var i = 0; i < list.length; i++) {
+    if (stopMatchesEntry(list[i], stopId, stopName, lat, lon)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function addSavedStop(stopObj) {
+  var clean = sanitizeStopEntry(stopObj);
+  if (!clean) return loadSavedStops();
+  var list = loadSavedStops();
+  for (var i = 0; i < list.length; i++) {
+    if (stopMatchesEntry(list[i], clean.stopId, clean.stopName, clean.lat, clean.lon)) {
+      list[i].stopId = clean.stopId || list[i].stopId;
+      list[i].stopName = clean.stopName || list[i].stopName;
+      list[i].stopCode = clean.stopCode || list[i].stopCode;
+      list[i].mode = (typeof clean.mode === "number") ? clean.mode : list[i].mode;
+      list[i].lat = clean.lat;
+      list[i].lon = clean.lon;
+      return saveSavedStops(list);
+    }
+  }
+  if (list.length >= MAX_SAVED_STOPS) {
+    list.pop();
+  }
+  list.unshift(clean);
+  return saveSavedStops(list);
+}
+
+function removeSavedStop(stopId, stopName, lat, lon) {
+  var list = loadSavedStops();
+  var filtered = [];
+  for (var i = 0; i < list.length; i++) {
+    if (!stopMatchesEntry(list[i], stopId, stopName, lat, lon)) {
+      filtered.push(list[i]);
+    }
+  }
+  return saveSavedStops(filtered);
+}
+
 module.exports = {
   getSettings: getSettings,
   saveSettings: saveSettings,
   loadDestinations: loadDestinations,
   saveDestinations: saveDestinations,
   addDestination: addDestination,
-  getDestinationsWithDistance: getDestinationsWithDistance
+  getDestinationsWithDistance: getDestinationsWithDistance,
+  loadSavedStops: loadSavedStops,
+  saveSavedStops: saveSavedStops,
+  stopMatchesEntry: stopMatchesEntry,
+  isStopSaved: isStopSaved,
+  addSavedStop: addSavedStop,
+  removeSavedStop: removeSavedStop
 };

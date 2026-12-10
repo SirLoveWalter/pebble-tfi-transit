@@ -16,6 +16,7 @@ static int16_t s_expanded_idx = -1;
 static int16_t s_scroll_y = 0;
 static bool s_needs_initial_pos = true;
 static bool s_saved_flash = false;
+static char s_flash_text[20];
 static AppTimer *s_flash_timer = NULL;
 
 // Single-line header horizontal marquee state
@@ -253,13 +254,17 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
         bool selected = (i == s_sel_idx);
 
         if (i == (int16_t)det->count) {
-          // Save Destination Action Row
-          GColor bg = selected ? GColorDarkGreen : GColorLightGray;
-          GColor fg = selected ? GColorWhite : GColorBlack;
+          // Save Stop Action Row
+          GColor bg = s_saved_flash ? GColorDarkGreen
+                                    : (selected ? (det->is_saved ? GColorRed : GColorDarkGreen)
+                                                : GColorLightGray);
+          GColor fg = (s_saved_flash || selected) ? GColorWhite : GColorBlack;
           graphics_context_set_fill_color(ctx, bg);
           graphics_fill_rect(ctx, GRect(6, y + 4, bounds.size.w - 12, rh - 8), 4, GCornersAll);
           graphics_context_set_text_color(ctx, fg);
-          const char *label = s_saved_flash ? "Saved to SAVED!" : "+ Save as Destination";
+          const char *label = s_saved_flash
+                                  ? (s_flash_text[0] ? s_flash_text : "Stop saved!")
+                                  : (det->is_saved ? "Remove saved stop" : "Save stop");
           graphics_draw_text(ctx, label, f14b,
                              GRect(10, y + 9, bounds.size.w - 20, 20),
                              GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
@@ -489,8 +494,11 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
   s_needs_initial_pos = false;
   AppState *st = model_get();
   if (s_sel_idx == (int16_t)st->detail.count) {
-    comms_request_save_dest(false, st->detail.stop_name, st->detail.subtitle,
+    bool want_save = !st->detail.is_saved;
+    comms_request_save_stop(want_save, st->detail.stop_name, st->detail.mode,
                             st->detail.lat_e5, st->detail.lon_e5);
+    st->detail.is_saved = want_save;
+    snprintf(s_flash_text, sizeof(s_flash_text), want_save ? "Stop saved!" : "Removed!");
     s_saved_flash = true;
     vibes_short_pulse();
     if (s_flash_timer) app_timer_cancel(s_flash_timer);
@@ -527,6 +535,7 @@ static void window_load(Window *window) {
   s_scroll_y = 0;
   s_needs_initial_pos = true;
   s_saved_flash = false;
+  s_flash_text[0] = '\0';
   s_title_buf[0] = '\0';
   s_marquee_px = 0;
   s_marquee_max_px = 0;

@@ -1,9 +1,13 @@
 #include "model.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
 
 #define PERSIST_KEY_DEST_COUNT 100
 #define PERSIST_KEY_DEST_BASE  110
+#define PERSIST_KEY_STOP_COUNT 130
+#define PERSIST_KEY_STOP_BASE  140
 
 static AppState s_state;
 
@@ -73,6 +77,67 @@ void model_load_destinations(void) {
   }
 }
 
+void model_save_saved_stops(void) {
+  persist_write_int(PERSIST_KEY_STOP_COUNT, (int32_t)s_state.saved_stop_count);
+  for (uint8_t i = 0; i < s_state.saved_stop_count && i < MAX_SAVED_STOPS; i++) {
+    persist_write_data(PERSIST_KEY_STOP_BASE + i, &s_state.saved_stops[i], sizeof(NearbyItem));
+  }
+}
+
+void model_load_saved_stops(void) {
+  if (!persist_exists(PERSIST_KEY_STOP_COUNT)) {
+    s_state.saved_stop_count = 0;
+    return;
+  }
+  int32_t cnt = persist_read_int(PERSIST_KEY_STOP_COUNT);
+  if (cnt <= 0 || cnt > MAX_SAVED_STOPS) {
+    s_state.saved_stop_count = 0;
+    return;
+  }
+  uint8_t loaded = 0;
+  for (int32_t i = 0; i < cnt; i++) {
+    if (persist_exists(PERSIST_KEY_STOP_BASE + i) &&
+        persist_get_size(PERSIST_KEY_STOP_BASE + i) == sizeof(NearbyItem)) {
+      if (persist_read_data(PERSIST_KEY_STOP_BASE + i, &s_state.saved_stops[loaded], sizeof(NearbyItem)) ==
+          sizeof(NearbyItem)) {
+        // Clear volatile ETA fields until refreshed from phone
+        s_state.saved_stops[loaded].eta_mins = ETA_UNKNOWN;
+        s_state.saved_stops[loaded].delay_min = 0;
+        s_state.saved_stops[loaded].is_live = false;
+        s_state.saved_stops[loaded].cancelled = false;
+        s_state.saved_stops[loaded].eta_clock[0] = '\0';
+        loaded++;
+      }
+    }
+  }
+  s_state.saved_stop_count = loaded;
+}
+
+static bool str_eq_ci_prefix(const char *a, const char *b) {
+  if (!a || !b || !a[0] || !b[0]) return false;
+  size_t i = 0;
+  while (a[i] && b[i]) {
+    if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) {
+      return false;
+    }
+    i++;
+  }
+  return true;
+}
+
+bool model_is_stop_saved(const char *stop_name, int32_t lat_e5, int32_t lon_e5) {
+  for (uint8_t i = 0; i < s_state.saved_stop_count; i++) {
+    const NearbyItem *ss = &s_state.saved_stops[i];
+    int16_t dx = 0, dy = 0;
+    model_latlon_to_meters(lat_e5, lon_e5, ss->lat_e5, ss->lon_e5, &dx, &dy);
+    if (abs(dx) <= 15 && abs(dy) <= 15) return true;
+    if (abs(dx) <= 45 && abs(dy) <= 45 && str_eq_ci_prefix(stop_name, ss->stop_name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void model_init(void) {
   memset(&s_state, 0, sizeof(s_state));
   // Default Ireland center (O'Connell St, Dublin) until live GPS/config arrives
@@ -90,6 +155,7 @@ void model_init(void) {
   s_state.nearby_loading = true;
   snprintf(s_state.status_msg, sizeof(s_state.status_msg), "Connecting to TFI...");
   model_load_destinations();
+  model_load_saved_stops();
 }
 
 AppState *model_get(void) {
@@ -153,13 +219,16 @@ const char *model_mode_short(uint8_t mode) {
   }
 }
 
-void model_format_distance(uint16_t meters, char *buf, size_t len) {
+void model_format_distance(uint32_t meters, char *buf, size_t len) {
   if (meters < 1000) {
     snprintf(buf, len, "%um", (unsigned)meters);
-  } else {
-    unsigned km = meters / 1000;
-    unsigned tenth = (meters % 1000) / 100;
+  } else if (meters < 100000) {
+    unsigned km = (unsigned)(meters / 1000);
+    unsigned tenth = (unsigned)((meters % 1000) / 100);
     snprintf(buf, len, "%u.%ukm", km, tenth);
+  } else {
+    unsigned km = (unsigned)((meters + 500) / 1000);
+    snprintf(buf, len, "%ukm", km);
   }
 }
 

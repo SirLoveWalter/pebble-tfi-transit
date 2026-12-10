@@ -131,21 +131,52 @@ assert.strictEqual(roadBlobs[0][0], 1, "1 road poly");
 assert.strictEqual(roadBlobs[0][1], 3, "kind WATER");
 assert.strictEqual(roadBlobs[0][2], 2, "2 vertices");
 
-// Destinations, settings (including pastMinutes = 0 preservation) & config URL
+// Destinations, settings (including pastMinutes = 0 preservation), saved stops & config URL
 var dlist = dests.getDestinationsWithDistance(53.3498, -6.2603);
 assert(dlist.length >= 3, "Default Dublin destinations present");
 assert.strictEqual(dests.getSettings().pastMinutes, 5, "Default pastMinutes is 5");
 dests.saveSettings({ locationMode: "auto", pastMinutes: 0 });
 assert.strictEqual(dests.getSettings().pastMinutes, 0, "pastMinutes 0 preserved");
 dests.saveSettings({ locationMode: "auto", pastMinutes: 5 });
-var cfgUrl = configPage.buildConfigUrl(dlist, dests.getSettings());
+
+// Saved stops CRUD unit tests
+assert.deepStrictEqual(dests.loadSavedStops(), [], "Default saved stops list is empty");
+for (var si = 0; si < 9; si++) {
+  dests.addSavedStop({
+    stopId: "S_" + si,
+    stopName: "Stop " + si,
+    stopCode: String(100 + si),
+    mode: 0,
+    lat: 53.34 + si * 0.005,
+    lon: -6.26
+  });
+}
+assert.strictEqual(dests.loadSavedStops().length, 8, "Saved stops capped at MAX_SAVED_STOPS (8)");
+dests.addSavedStop({
+  stopId: "S_8",
+  stopName: "Stop 8 Updated",
+  stopCode: "108",
+  mode: 0,
+  lat: 53.38,
+  lon: -6.26
+});
+assert.strictEqual(dests.loadSavedStops().length, 8, "Duplicate saved stop deduplicated");
+assert.strictEqual(dests.isStopSaved("S_8", "Stop 8", 53.38, -6.26), true, "isStopSaved matches by stopId");
+assert.strictEqual(dests.isStopSaved("", "Stop 8", 53.38, -6.26), true, "isStopSaved matches by coords+name");
+dests.removeSavedStop("S_8", "Stop 8", 53.38, -6.26);
+assert.strictEqual(dests.isStopSaved("S_8", "Stop 8", 53.38, -6.26), false, "Removed stop no longer saved");
+var savedForCfg = dests.loadSavedStops();
+var cfgUrl = configPage.buildConfigUrl(dlist, dests.getSettings(), savedForCfg);
 assert(cfgUrl.indexOf("data:text/html;charset=utf-8,") === 0, "Config data URL valid");
-assert(decodeURIComponent(cfgUrl).indexOf("pastMins") >= 0, "Config page includes pastMins field");
+var cfgHtml = decodeURIComponent(cfgUrl);
+assert(cfgHtml.indexOf("pastMins") >= 0, "Config page includes pastMins field");
+assert(cfgHtml.indexOf("stopList") >= 0 && cfgHtml.indexOf("Saved Stops") >= 0, "Config page includes Saved Stops section");
+dests.saveSavedStops([]);
 
 console.log("Unit tests passed!");
 console.log("=== 2. Live Irish API Integration Tests ===");
 
-var pending = 6;
+var pending = 7;
 function doneOne(label) {
   console.log("[PASS]", label);
   pending--;
@@ -184,6 +215,22 @@ transit.fetchNearbyStops(53.3498, -6.2603, 900, function (err, res) {
           doneOne("Dublin Nearby + Stop Detail");
         });
     });
+
+  // G. Saved Stops live summary & strict proximity sorting (pass far stop before near stop)
+  var nearSaved = { stopId: first.stopId, stopName: first.stopName, mode: first.mode, lat: first.lat, lon: first.lon };
+  var farSaved = { stopId: "", stopName: "Heuston Station", mode: 1, lat: 53.3464, lon: -6.2925 };
+  transit.fetchSavedStopsLive([farSaved, nearSaved], 53.3498, -6.2603, function (sErr, liveSaved) {
+    assert(!sErr && Array.isArray(liveSaved), "Saved stops live error: " + sErr);
+    assert.strictEqual(liveSaved.length, 2, "Expected 2 live saved stops");
+    assert(liveSaved[0].distanceM <= liveSaved[1].distanceM,
+           "Saved stops must be sorted ascending by proximity");
+    assert(liveSaved[0].stopName.length > 0 && liveSaved[1].stopName.length > 0,
+           "Saved stops have valid stop names");
+    console.log("  Saved stops (nearest -> farthest):", liveSaved.map(function (x) {
+      return x.stopName + " (" + x.distanceM + "m, route " + (x.route || "--") + ", eta " + x.etaMins + "m)";
+    }));
+    doneOne("Saved Stops Live Proximity Sync");
+  });
 });
 
 // B. Cork Nearby Stops (all-Ireland coverage check)

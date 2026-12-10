@@ -1,9 +1,10 @@
 "use strict";
 
-function buildConfigUrl(destinations, settings) {
+function buildConfigUrl(destinations, settings, savedStops) {
   var initialState = JSON.stringify({
     destinations: destinations || [],
-    settings: settings || {}
+    settings: settings || {},
+    savedStops: savedStops || []
   }).replace(/</g, "\\u003c");
 
   var html = [
@@ -37,6 +38,9 @@ function buildConfigUrl(destinations, settings) {
     '</style></head><body>',
     '<h1>TFI Transit · Ireland</h1>',
     '<div class="sub">Pebble Time 2 public transport companion</div>',
+    '<div class="card"><h2>Saved Stops (Max 8)</h2>',
+    '<div class="desc" style="white-space:normal;margin-bottom:6px">Ordered automatically by proximity on watch.</div>',
+    '<div id="stopList"></div></div>',
     '<div class="card"><h2>Saved Destinations (Max 8)</h2><div id="destList"></div></div>',
     '<div class="card"><h2>Add Destination in Ireland</h2>',
     '<div class="search-row"><input id="q" placeholder="Search station, street, Eircode...">',
@@ -81,6 +85,15 @@ function buildConfigUrl(destinations, settings) {
     '<script>',
     'var STATE=' + initialState + ';',
     'function esc(s){return String(s||"").replace(/[&<>"]/g,function(c){return({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"})[c]});}',
+    'function modeLabel(m){return(["Bus","Rail","Luas","Coach","Walk"])[m]||"Transit";}',
+    'function renderStops(){',
+    'var el=document.getElementById("stopList");var s=STATE.savedStops||[];',
+    'if(!s.length){el.innerHTML="<div class=desc style=\\"white-space:normal\\">No saved stops yet. Save stops from any Stop Details screen on your watch.</div>";return;}',
+    'var h="";for(var i=0;i<s.length;i++){var desc=modeLabel(s[i].mode)+(s[i].stopCode?(" · Stop "+s[i].stopCode):"");',
+    'h+="<div class=row><div class=meta><div class=title>"+esc(s[i].stopName||s[i].name)+"</div><div class=desc>"+esc(desc)+"</div></div>"+',
+    '"<div><button class=btn-del onclick=\\"delStop("+i+")\\">✕</button></div></div>";}',
+    'el.innerHTML=h;}',
+    'function delStop(i){STATE.savedStops.splice(i,1);renderStops();}',
     'function renderDests(){',
     'var el=document.getElementById("destList");var d=STATE.destinations||[];',
     'if(!d.length){el.innerHTML="<div class=desc>No saved destinations.</div>";return;}',
@@ -106,7 +119,7 @@ function buildConfigUrl(destinations, settings) {
     'function saveAndClose(){var pm=parseInt(document.getElementById("pastMins").value,10);if(isNaN(pm))pm=5;if(pm<0)pm=0;if(pm>60)pm=60;',
     'STATE.settings={locationMode:document.getElementById("locMode").value,customLat:parseFloat(document.getElementById("cLat").value)||53.3498,customLon:parseFloat(document.getElementById("cLon").value)||-6.2603,customLabel:document.getElementById("cLabel").value||"Ireland",ntaApiKey:document.getElementById("ntaKey").value.trim(),pastMinutes:pm};',
     'window.location.href=getReturnTo()+encodeURIComponent(JSON.stringify(STATE));}',
-    '(function(){var s=STATE.settings||{};document.getElementById("locMode").value=s.locationMode||"auto";document.getElementById("cLat").value=s.customLat||53.3498;document.getElementById("cLon").value=s.customLon||-6.2603;document.getElementById("cLabel").value=s.customLabel||"Dublin";document.getElementById("ntaKey").value=s.ntaApiKey||"";document.getElementById("pastMins").value=(typeof s.pastMinutes==="number"&&!isNaN(s.pastMinutes))?s.pastMinutes:5;toggleCustom();renderDests();})();',
+    '(function(){var s=STATE.settings||{};document.getElementById("locMode").value=s.locationMode||"auto";document.getElementById("cLat").value=s.customLat||53.3498;document.getElementById("cLon").value=s.customLon||-6.2603;document.getElementById("cLabel").value=s.customLabel||"Dublin";document.getElementById("ntaKey").value=s.ntaApiKey||"";document.getElementById("pastMins").value=(typeof s.pastMinutes==="number"&&!isNaN(s.pastMinutes))?s.pastMinutes:5;toggleCustom();renderStops();renderDests();})();',
     '</script></body></html>'
   ].join("");
 
