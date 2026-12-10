@@ -14,6 +14,30 @@ static int16_t s_scroll_y = 0;
 // Route Map sub-window
 static Window *s_route_win = NULL;
 static MapLayer *s_route_map = NULL;
+static AppTimer *s_route_map_timer = NULL;
+
+static void route_map_timer_cb(void *ctx) {
+  s_route_map_timer = NULL;
+  if (!s_route_map) return;
+  if (map_layer_needs_road_fetch(s_route_map)) {
+    int32_t clat = 0, clon = 0;
+    map_layer_get_center(s_route_map, &clat, &clon);
+    comms_request_map_region(clat, clon, map_layer_get_fetch_radius_m(s_route_map));
+  }
+}
+
+static void schedule_route_map_fetch(uint32_t delay_ms) {
+  if (s_route_map_timer) {
+    app_timer_cancel(s_route_map_timer);
+    s_route_map_timer = NULL;
+  }
+  if (!s_route_map || !map_layer_needs_road_fetch(s_route_map)) return;
+  if (delay_ms == 0) {
+    route_map_timer_cb(NULL);
+  } else {
+    s_route_map_timer = app_timer_register(delay_ms, route_map_timer_cb, NULL);
+  }
+}
 
 #ifdef PBL_TOUCH
 static bool s_touch_active = false;
@@ -27,6 +51,10 @@ static void route_touch_handler(const TouchEvent *event, void *context) {
       s_touch_active = true;
       s_last_tx = event->x;
       s_last_ty = event->y;
+      if (s_route_map_timer) {
+        app_timer_cancel(s_route_map_timer);
+        s_route_map_timer = NULL;
+      }
       break;
     case TouchEvent_PositionUpdate:
       if (s_touch_active) {
@@ -40,22 +68,32 @@ static void route_touch_handler(const TouchEvent *event, void *context) {
       }
       break;
     case TouchEvent_Liftoff:
-      s_touch_active = false;
+      if (s_touch_active) {
+        s_touch_active = false;
+        schedule_route_map_fetch(220);
+      }
       break;
   }
 }
 #endif
 
 static void route_up_click(ClickRecognizerRef recognizer, void *context) {
-  if (s_route_map) map_layer_zoom_in(s_route_map);
+  if (s_route_map && map_layer_zoom_in(s_route_map)) {
+    schedule_route_map_fetch(220);
+  }
 }
 
 static void route_down_click(ClickRecognizerRef recognizer, void *context) {
-  if (s_route_map) map_layer_zoom_out(s_route_map);
+  if (s_route_map && map_layer_zoom_out(s_route_map)) {
+    schedule_route_map_fetch(220);
+  }
 }
 
 static void route_select_click(ClickRecognizerRef recognizer, void *context) {
-  if (s_route_map) map_layer_center_on_route(s_route_map);
+  if (s_route_map) {
+    map_layer_center_on_route(s_route_map);
+    schedule_route_map_fetch(220);
+  }
 }
 
 static void route_click_config(void *context) {
@@ -71,6 +109,7 @@ static void route_win_load(Window *win) {
   map_layer_set_mode(s_route_map, MAP_MODE_FULL_ROUTE);
   map_layer_center_on_route(s_route_map);
   layer_add_child(root, s_route_map);
+  schedule_route_map_fetch(220);
 }
 
 static void route_win_appear(Window *win) {
@@ -97,6 +136,10 @@ static void route_win_disappear(Window *win) {
 }
 
 static void route_win_unload(Window *win) {
+  if (s_route_map_timer) {
+    app_timer_cancel(s_route_map_timer);
+    s_route_map_timer = NULL;
+  }
   map_layer_destroy(s_route_map);
   s_route_map = NULL;
   window_destroy(s_route_win);
@@ -375,8 +418,9 @@ void directions_window_on_data(uint32_t flags) {
     layer_mark_dirty(s_canvas);
   }
   if (s_route_map && (flags & (UPDATE_DIRECTIONS | UPDATE_MAP))) {
-    if (map_layer_get_mode(s_route_map) == MAP_MODE_FULL_ROUTE) {
+    if ((flags & UPDATE_DIRECTIONS) && map_layer_get_mode(s_route_map) == MAP_MODE_FULL_ROUTE) {
       map_layer_center_on_route(s_route_map);
+      schedule_route_map_fetch(220);
     } else {
       layer_mark_dirty(s_route_map);
     }

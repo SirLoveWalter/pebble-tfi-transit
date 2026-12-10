@@ -17,6 +17,9 @@ static const char *k_zoom_labels[] = {
 static const uint16_t k_zoom_bar_meters[] = {
   100, 200, 500, 1000, 2000
 };
+static const uint16_t k_zoom_fetch_radius_m[] = {
+  750, 900, 1400, 2600, 3600
+};
 
 #define MAX_ZOOM_EXPLORE 3
 #define MAX_ZOOM_ROUTE   4
@@ -359,7 +362,11 @@ static void draw_roads_and_water(GContext *ctx, const AppState *st, const MapLay
       for (uint8_t j = 1; j < rp->count; j++) {
         const RoadVertex *v = &st->road_verts[rp->start_vert + j];
         GPoint cur = project_point(v->dx_m, v->dy_m, cam_dx_m, cam_dy_m, scale_x16, hw, hh);
-        if (point_in_rect(prev, bounds, 40) || point_in_rect(cur, bounds, 40)) {
+        int16_t sx0 = (prev.x < cur.x) ? prev.x : cur.x;
+        int16_t sx1 = (prev.x > cur.x) ? prev.x : cur.x;
+        int16_t sy0 = (prev.y < cur.y) ? prev.y : cur.y;
+        int16_t sy1 = (prev.y > cur.y) ? prev.y : cur.y;
+        if (sx1 >= -8 && sx0 <= bounds.size.w + 8 && sy1 >= -8 && sy0 <= bounds.size.h + 8) {
           graphics_draw_line(ctx, prev, cur);
         }
         prev = cur;
@@ -809,6 +816,7 @@ void map_layer_set_mode(MapLayer *map_layer, MapLayerMode mode) {
   data->mode = mode;
   if (mode != MAP_MODE_FULL_EXPLORE && mode != MAP_MODE_FULL_ROUTE) {
     data->selection.has_selection = false;
+    data->zoom_idx = 1;
   }
   update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);
@@ -918,10 +926,45 @@ void map_layer_get_center(MapLayer *map_layer, int32_t *out_lat_e5, int32_t *out
 
 uint16_t map_layer_get_fetch_radius_m(MapLayer *map_layer) {
   MapLayerData *data = get_data(map_layer);
-  uint32_t r = ((uint32_t)k_zoom_m_per_px_x16[data->zoom_idx] * 160) / 16;
-  if (r < 650) r = 650;
-  if (r > 4000) r = 4000;
-  return (uint16_t)r;
+  uint8_t idx = data->zoom_idx;
+  uint8_t max_idx = (uint8_t)(ARRAY_LENGTH(k_zoom_fetch_radius_m) - 1);
+  if (idx > max_idx) idx = max_idx;
+  return k_zoom_fetch_radius_m[idx];
+}
+
+bool map_layer_needs_road_fetch(MapLayer *map_layer) {
+  if (!map_layer) return false;
+  AppState *st = model_get();
+  if (!st->has_location) return false;
+  if (st->road_poly_count == 0 || st->roads_radius_m == 0) return true;
+
+  MapLayerData *data = get_data(map_layer);
+  int32_t clat = data->initialized_center ? data->center_lat_e5 : st->user_lat_e5;
+  int32_t clon = data->initialized_center ? data->center_lon_e5 : st->user_lon_e5;
+
+  int16_t dx = 0, dy = 0;
+  model_latlon_to_meters(clat, clon, st->roads_origin_lat_e5, st->roads_origin_lon_e5, &dx, &dy);
+
+  uint16_t req_r = map_layer_get_fetch_radius_m(map_layer);
+  int32_t loaded_m = (int32_t)st->roads_radius_m;
+
+  int req_tier = (req_r <= 1050) ? 0 : ((req_r <= 1850) ? 1 : 2);
+  int cur_tier = (loaded_m <= 1050) ? 0 : ((loaded_m <= 1850) ? 1 : 2);
+  if (req_tier != cur_tier) return true;
+
+  if (abs(dx) > (loaded_m / 2) || abs(dy) > (loaded_m / 2)) return true;
+
+  if (data->zoom_idx <= 3) {
+    GRect bounds = layer_get_bounds(map_layer);
+    int32_t scale = (int32_t)k_zoom_m_per_px_x16[data->zoom_idx];
+    int32_t half_w_m = ((int32_t)(bounds.size.w / 2) * scale) / 16;
+    int32_t half_h_m = ((int32_t)(bounds.size.h / 2) * scale) / 16;
+    int32_t safe_m = (loaded_m * 92) / 100;
+    if ((int32_t)abs(dx) + half_w_m > safe_m || (int32_t)abs(dy) + half_h_m > safe_m) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void map_layer_pan_by_pixels(MapLayer *map_layer, int16_t px_dx, int16_t px_dy) {

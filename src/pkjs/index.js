@@ -70,8 +70,8 @@ function pumpQueue() {
     function (err) {
       sending = false;
       item.retries = (item.retries || 0) + 1;
-      if (item.retries <= 2) {
-        setTimeout(pumpQueue, 120);
+      if (item.retries <= 3) {
+        setTimeout(pumpQueue, 150);
       } else {
         console.log("AppMessage drop after retries: " + JSON.stringify(err));
         if (activeQueue && activeQueue.length > 0 && activeQueue[0] === item) {
@@ -82,6 +82,22 @@ function pumpQueue() {
       }
     }
   );
+}
+
+function purgeQueuedCmd(cmd) {
+  function filterQueue(q) {
+    var keep = [];
+    for (var i = 0; i < q.length; i++) {
+      if (i === 0 && sending && activeQueue === q) {
+        keep.push(q[i]);
+      } else if (q[i].msg.Cmd !== cmd) {
+        keep.push(q[i]);
+      }
+    }
+    return keep;
+  }
+  highQueue = filterQueue(highQueue);
+  normalQueue = filterQueue(normalQueue);
 }
 
 function enqueue(msg, highPriority) {
@@ -277,16 +293,24 @@ function refreshAndSendSavedStops(lat, lon, force, highPriority) {
   });
 }
 
-function sendBlobChunks(cmd, chunks, origLat, origLon, highPriority) {
+var _roadsReqGen = 0;
+var _stopsReqGen = 0;
+
+function sendBlobChunks(cmd, chunks, origLat, origLon, highPriority, extraRadiusM) {
+  purgeQueuedCmd(cmd);
   for (var i = 0; i < chunks.length; i++) {
-    enqueue({
+    var msg = {
       Cmd: cmd,
       Seq: i,
       Total: chunks.length,
       LatE5: toE5(origLat),
       LonE5: toE5(origLon),
       Blob: chunks[i]
-    }, Boolean(highPriority));
+    };
+    if (extraRadiusM) {
+      msg.RadiusM = extraRadiusM;
+    }
+    enqueue(msg, Boolean(highPriority));
   }
 }
 
@@ -316,17 +340,22 @@ function mergeRecentStops(stops) {
 function fetchAndPushMapRegion(lat, lon, radiusM, includeNearby) {
   var settings = dests.getSettings();
   var r = radiusM || 900;
+  var roadsGen = ++_roadsReqGen;
+  var stopsGen = ++_stopsReqGen;
 
   // Kick off vector tiles first so roads & parks render fast
-  mapData.fetchMapRoads(lat, lon, Math.min(r, 1500), function (err, polys) {
+  mapData.fetchMapRoads(lat, lon, Math.min(r, 3600), function (err, polys, meta) {
+    if (roadsGen !== _roadsReqGen) return;
     if (!err && polys) {
       var roadChunks = mapData.packRoadsChunks(polys, lat, lon);
-      sendBlobChunks(RESP_ROADS_BLOB, roadChunks, lat, lon, true);
+      var spanM = (meta && meta.spanM) ? meta.spanM : 710;
+      sendBlobChunks(RESP_ROADS_BLOB, roadChunks, lat, lon, true, spanM);
     }
   });
 
   if (includeNearby) {
     transit.fetchNearbyStops(lat, lon, r, function (err, res) {
+      if (stopsGen !== _stopsReqGen) return;
       if (!err && res) {
         sendNearbyStops(res.nearby);
         cachedMapStops = res.mapStops || [];
@@ -337,6 +366,7 @@ function fetchAndPushMapRegion(lat, lon, radiusM, includeNearby) {
         enqueue({ Cmd: RESP_STATUS, Status: 1, Title: "TFI API unreachable" }, true);
       }
     }, function (earlyStops) {
+      if (stopsGen !== _stopsReqGen) return;
       cachedMapStops = earlyStops || [];
       mergeRecentStops(cachedMapStops);
       var earlyChunks = mapData.packMapStopsBlob(cachedMapStops, lat, lon);
@@ -344,6 +374,7 @@ function fetchAndPushMapRegion(lat, lon, radiusM, includeNearby) {
     });
   } else {
     transit.fetchMapStopsOnly(lat, lon, r, function (err, res) {
+      if (stopsGen !== _stopsReqGen) return;
       if (!err && res && res.mapStops) {
         cachedMapStops = res.mapStops;
         mergeRecentStops(cachedMapStops);
@@ -363,12 +394,13 @@ function fetchAndPushMapRegion(lat, lon, radiusM, includeNearby) {
 
 var _lastSyncAt = 0;
 
-function runFullSync(force) {
+function runFullSync(force, mapRadiusM) {
   var now = Date.now();
   if (!force && _lastSyncAt > 0 && (now - _lastSyncAt) < 2500) {
     return;
   }
   _lastSyncAt = now;
+  var fetchR = (typeof mapRadiusM === "number" && mapRadiusM >= 500) ? mapRadiusM : 900;
   resolveUserLocation(function (loc) {
     enqueue({
       Cmd: RESP_LOCATION,
@@ -377,7 +409,7 @@ function runFullSync(force) {
       Title: loc.area,
       MetaA: loc.gpsLive ? 1 : 0
     }, true);
-    fetchAndPushMapRegion(loc.lat, loc.lon, 900, true);
+    fetchAndPushMapRegion(loc.lat, loc.lon, fetchR, true);
     sendDestinations(loc.lat, loc.lon);
     refreshAndSendSavedStops(loc.lat, loc.lon, true, false);
   }, function (updatedLoc) {
@@ -560,7 +592,7 @@ Pebble.addEventListener("appmessage", function (e) {
   var p = e && e.payload ? e.payload : {};
   var cmd = p.Cmd;
   if (cmd === CMD_INIT_SYNC) {
-    runFullSync(true);
+    runFullSync(true, p.RadiusM || 900);
   } else if (cmd === CMD_FETCH_MAP_REGION) {
     var rLat = p.LatE5 ? (p.LatE5 / 100000) : currentAnchor.lat;
     var rLon = p.LonE5 ? (p.LonE5 / 100000) : currentAnchor.lon;

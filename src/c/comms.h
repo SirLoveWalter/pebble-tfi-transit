@@ -21,7 +21,7 @@ void comms_init(void);
 void comms_deinit(void);
 void comms_set_update_callback(CommsUpdateCallback cb);
 
-void comms_request_init_sync(void);
+void comms_request_init_sync(uint16_t map_radius_m);
 void comms_request_map_region(int32_t lat_e5, int32_t lon_e5, uint16_t radius_m);
 void comms_request_refresh_vehicles(int32_t lat_e5, int32_t lon_e5, uint16_t radius_m);
 void comms_request_stop_detail(int16_t nearby_idx, const char *stop_name,

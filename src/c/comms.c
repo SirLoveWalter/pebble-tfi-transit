@@ -268,8 +268,11 @@ static void handle_roads_blob(DictionaryIterator *iter, AppState *st) {
     st->road_vert_count = 0;
     st->roads_origin_lat_e5 = orig_lat;
     st->roads_origin_lon_e5 = orig_lon;
+    st->roads_radius_m = (uint16_t)get_int(iter, MESSAGE_KEY_RadiusM, 710);
     st->map_origin_lat_e5 = orig_lat;
     st->map_origin_lon_e5 = orig_lon;
+  } else if (orig_lat != st->roads_origin_lat_e5 || orig_lon != st->roads_origin_lon_e5) {
+    return;
   }
 
   const uint8_t *p = blob->value->data;
@@ -622,11 +625,12 @@ void comms_set_update_callback(CommsUpdateCallback cb) {
   s_update_cb = cb;
 }
 
-void comms_request_init_sync(void) {
+void comms_request_init_sync(uint16_t map_radius_m) {
   AppState *st = model_get();
   st->nearby_loading = true;
   OutboxMsg msg = {0};
   msg.cmd = CMD_INIT_SYNC;
+  msg.radius_m = map_radius_m;
   enqueue_msg(&msg);
 }
 

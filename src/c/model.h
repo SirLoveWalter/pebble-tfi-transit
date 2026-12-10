@@ -198,6 +198,7 @@ typedef struct {
   int32_t veh_origin_lon_e5;
   int32_t roads_origin_lat_e5;
   int32_t roads_origin_lon_e5;
+  uint16_t roads_radius_m;
 
   // Nearby stops list (ordered by proximity)
   uint8_t nearby_count;

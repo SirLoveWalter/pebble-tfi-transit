@@ -176,7 +176,7 @@ dests.saveSavedStops([]);
 console.log("Unit tests passed!");
 console.log("=== 2. Live Irish API Integration Tests ===");
 
-var pending = 7;
+var pending = 8;
 function doneOne(label) {
   console.log("[PASS]", label);
   pending--;
@@ -262,15 +262,17 @@ transit.fetchLiveVehicles(53.3498, -6.2603, 1500, "", function (err, vehs) {
 });
 
 // E. Vector Map Geometry (Dublin River Liffey filled water/parks + detailed roads)
-mapData.fetchMapRoads(53.3498, -6.2603, 750, function (err, polys) {
+mapData.fetchMapRoads(53.3498, -6.2603, 750, function (err, polys, meta) {
   assert(!err && Array.isArray(polys), "Map roads error: " + err);
   assert(polys.length >= 20, "Expected >=20 detailed map primitives in Dublin, got " + polys.length);
   var areaPolys = polys.filter(function (p) { return p.kind === 6 || p.kind === 7; });
   assert(areaPolys.length >= 1, "Expected filled water/park polygons in Dublin");
   var chunks = mapData.packRoadsChunks(polys, 53.3498, -6.2603);
-  assert(chunks.length >= 1 && chunks[0].length <= 980, "Road chunks packed under 980B AppMessage budget");
+  for (var c = 0; c < chunks.length; c++) {
+    assert(chunks[c].length <= 780, "Road chunk packed under 780B BLE budget");
+  }
   console.log("  Dublin vector primitives:", polys.length, "areas:", areaPolys.length,
-              "chunks:", chunks.length, "bytes0:", chunks[0].length);
+              "chunks:", chunks.length, "bytes0:", chunks[0].length, "spanM:", meta && meta.spanM);
   doneOne("Dublin High-Detail Vector Map");
 });
 
@@ -299,11 +301,81 @@ transit.fetchMapStopsOnly(52.6600, -8.6311, 900, function (err, res) {
                "Expected 30..160 Limerick map polys, got " + lPolys.length);
         var chunks = mapData.packRoadsChunks(lPolys, 52.6600, -8.6311);
         for (var c = 0; c < chunks.length; c++) {
-          assert(chunks[c].length <= 980, "Limerick road chunk <= 980B");
+          assert(chunks[c].length <= 780, "Limerick road chunk <= 780B");
         }
         console.log("  Limerick Colbert resolved:", det.stopName, "| polys:", lPolys.length,
                     "chunks:", chunks.length);
         doneOne("Limerick Colbert Tap + Dense Map");
       });
     });
+});
+
+// H. Seamless Tile-Edge, Non-Stale Pan Shift, & Multi-Zoom Coverage
+function countQuads(polys, cLat, cLon) {
+  var q = { NW: 0, NE: 0, SW: 0, SE: 0 };
+  for (var i = 0; i < polys.length; i++) {
+    var p = polys[i];
+    if (!p.pts || !p.pts.length) continue;
+    var sx = 0, sy = 0;
+    for (var j = 0; j < p.pts.length; j++) {
+      var m = mapData.latLonToMeters(p.pts[j].lat, p.pts[j].lon, cLat, cLon);
+      sx += m.dx;
+      sy += m.dy;
+    }
+    var cx = sx / p.pts.length;
+    var cy = sy / p.pts.length;
+    q[(cy >= 0 ? "N" : "S") + (cx >= 0 ? "E" : "W")]++;
+  }
+  return q;
+}
+
+mapData.fetchMapRoads(52.6606, -8.6318, 900, function (err1, p1, meta1) {
+  assert(!err1 && Array.isArray(p1), "Limerick z14 map error: " + err1);
+  assert(meta1 && meta1.zoom === 14 && meta1.spanM >= 680, "Expected z=14 and spanM>=680");
+  var westCount = 0;
+  var eastCount = 0;
+  for (var i = 0; i < p1.length; i++) {
+    var pts = p1[i].pts;
+    var hasW = pts.some(function (pt) { return pt.lon < -8.63525; });
+    var hasE = pts.some(function (pt) { return pt.lon >= -8.63525; });
+    if (hasW) westCount++;
+    if (hasE) eastCount++;
+  }
+  assert(westCount >= 5 && eastCount >= 20,
+         "Expected polys on both sides of Limerick tile seam (-8.63525), got W=" + westCount + " E=" + eastCount);
+  var q1 = countQuads(p1, 52.6606, -8.6318);
+  assert(q1.NW >= 3 && q1.NE >= 3 && q1.SW >= 3 && q1.SE >= 3,
+         "Expected >=3 polys in every quadrant at Limerick z14: " + JSON.stringify(q1));
+
+  // Shift 280m SW (previously trapped by coarse _roadCache cell)
+  mapData.fetchMapRoads(52.6588, -8.6345, 900, function (err2, p2, meta2) {
+    assert(!err2 && Array.isArray(p2) && p2.length >= 30, "Shifted point map error");
+    assert(meta2 && meta2.zoom === 14, "Shifted point uses z=14");
+    var q2 = countQuads(p2, 52.6588, -8.6345);
+    assert(q2.NW >= 3 && q2.NE >= 3 && q2.SW >= 3 && q2.SE >= 3,
+           "Expected >=3 polys in all quads after 280m shift: " + JSON.stringify(q2));
+
+    // Multi-zoom Z2 (r=1400 -> z=13) and Z3 (r=2600 -> z=12)
+    mapData.fetchMapRoads(52.6606, -8.6318, 1400, function (err3, p3, meta3) {
+      assert(!err3 && Array.isArray(p3) && p3.length >= 40, "z13 map error");
+      assert(meta3 && meta3.zoom === 13 && meta3.spanM >= 1200, "Expected z=13 for r=1400");
+      var q3 = countQuads(p3, 52.6606, -8.6318);
+      assert(q3.NW >= 3 && q3.NE >= 3 && q3.SW >= 3 && q3.SE >= 3,
+             "Expected >=3 polys in all quads at z13: " + JSON.stringify(q3));
+      var c3 = mapData.packRoadsChunks(p3, 52.6606, -8.6318);
+      for (var k3 = 0; k3 < c3.length; k3++) assert(c3[k3].length <= 780, "z13 chunk <= 780B");
+
+      mapData.fetchMapRoads(52.6606, -8.6318, 2600, function (err4, p4, meta4) {
+        assert(!err4 && Array.isArray(p4) && p4.length >= 40, "z12 map error");
+        assert(meta4 && meta4.zoom === 12 && meta4.spanM >= 2200, "Expected z=12 for r=2600");
+        var q4 = countQuads(p4, 52.6606, -8.6318);
+        assert(q4.NW >= 3 && q4.NE >= 3 && q4.SW >= 3 && q4.SE >= 3,
+               "Expected >=3 polys in all quads at z12: " + JSON.stringify(q4));
+        var c4 = mapData.packRoadsChunks(p4, 52.6606, -8.6318);
+        for (var k4 = 0; k4 < c4.length; k4++) assert(c4[k4].length <= 780, "z12 chunk <= 780B");
+        console.log("  Seamless seam W/E:", westCount + "/" + eastCount, "z14:", q1, "z13:", q3, "z12:", q4);
+        doneOne("Seamless Tile-Edge & Multi-Zoom Map Coverage");
+      });
+    });
+  });
 });

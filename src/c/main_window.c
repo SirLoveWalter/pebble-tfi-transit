@@ -28,10 +28,7 @@ static int16_t s_dest_scroll_y = 0;
 static bool s_save_toast = false;
 static AppTimer *s_toast_timer = NULL;
 static AppTimer *s_vehicle_timer = NULL;
-static AppTimer *s_pan_fetch_timer = NULL;
-static AppTimer *s_saved_map_timer = NULL;
-static int32_t s_saved_fetch_lat_e5 = 0;
-static int32_t s_saved_fetch_lon_e5 = 0;
+static AppTimer *s_map_fetch_timer = NULL;
 static bool s_window_visible = false;
 
 #define SAVED_DIVIDER_H 5
@@ -161,20 +158,26 @@ static void ensure_dest_visible(void) {
   if (s_dest_scroll_y < 0) s_dest_scroll_y = 0;
 }
 
-static void saved_map_timer_cb(void *ctx) {
-  s_saved_map_timer = NULL;
-  if (s_mode != MODE_DESTINATIONS || !s_map_layer) return;
-  comms_request_map_region(s_saved_fetch_lat_e5, s_saved_fetch_lon_e5,
-                           map_layer_get_fetch_radius_m(s_map_layer));
+static void map_fetch_timer_cb(void *ctx) {
+  s_map_fetch_timer = NULL;
+  if (!s_map_layer) return;
+  if (map_layer_needs_road_fetch(s_map_layer)) {
+    int32_t clat = 0, clon = 0;
+    map_layer_get_center(s_map_layer, &clat, &clon);
+    comms_request_map_region(clat, clon, map_layer_get_fetch_radius_m(s_map_layer));
+  }
 }
 
-static void restore_user_map_if_far(void) {
-  AppState *st = model_get();
-  int16_t rdx = 0, rdy = 0;
-  model_latlon_to_meters(st->user_lat_e5, st->user_lon_e5,
-                         st->roads_origin_lat_e5, st->roads_origin_lon_e5, &rdx, &rdy);
-  if (abs(rdx) > 350 || abs(rdy) > 350) {
-    comms_request_map_region(st->user_lat_e5, st->user_lon_e5, 900);
+static void schedule_map_fetch_check(uint32_t delay_ms) {
+  if (s_map_fetch_timer) {
+    app_timer_cancel(s_map_fetch_timer);
+    s_map_fetch_timer = NULL;
+  }
+  if (!s_map_layer) return;
+  if (delay_ms == 0) {
+    map_fetch_timer_cb(NULL);
+  } else {
+    s_map_fetch_timer = app_timer_register(delay_ms, map_fetch_timer_cb, NULL);
   }
 }
 
@@ -184,49 +187,15 @@ static void sync_saved_selection_to_map(void) {
   int16_t item_idx = -1;
   SavedRowKind kind = saved_classify_row(s_dest_idx, st, &item_idx);
   if (kind == SAVED_ROW_STOP && item_idx >= 0 && item_idx < (int16_t)st->saved_stop_count) {
-    const NearbyItem *ss = &st->saved_stops[item_idx];
     map_layer_set_highlighted_dest(s_map_layer, -1);
     map_layer_set_highlighted_saved_stop(s_map_layer, item_idx);
-
-    int16_t rdx = 0, rdy = 0;
-    model_latlon_to_meters(ss->lat_e5, ss->lon_e5,
-                           st->roads_origin_lat_e5, st->roads_origin_lon_e5, &rdx, &rdy);
-    if (abs(rdx) > 350 || abs(rdy) > 350) {
-      s_saved_fetch_lat_e5 = ss->lat_e5;
-      s_saved_fetch_lon_e5 = ss->lon_e5;
-      if (s_saved_map_timer) app_timer_cancel(s_saved_map_timer);
-      s_saved_map_timer = app_timer_register(280, saved_map_timer_cb, NULL);
-    } else if (s_saved_map_timer) {
-      app_timer_cancel(s_saved_map_timer);
-      s_saved_map_timer = NULL;
-    }
   } else {
-    if (s_saved_map_timer) {
-      app_timer_cancel(s_saved_map_timer);
-      s_saved_map_timer = NULL;
-    }
     map_layer_set_highlighted_saved_stop(s_map_layer, -1);
     map_layer_set_highlighted_dest(s_map_layer, (kind == SAVED_ROW_DEST) ? item_idx : -1);
     map_layer_center_on_user(s_map_layer);
-    restore_user_map_if_far();
   }
+  schedule_map_fetch_check(220);
 }
-
-#ifdef PBL_TOUCH
-static void pan_fetch_timer_cb(void *ctx) {
-  s_pan_fetch_timer = NULL;
-  if (s_mode != MODE_FULL_MAP || !s_map_layer) return;
-  AppState *st = model_get();
-  int32_t clat = 0, clon = 0;
-  map_layer_get_center(s_map_layer, &clat, &clon);
-  int16_t dx = 0, dy = 0;
-  model_latlon_to_meters(clat, clon, st->roads_origin_lat_e5, st->roads_origin_lon_e5, &dx, &dy);
-  int32_t dist2 = (int32_t)dx * dx + (int32_t)dy * dy;
-  if (dist2 > 260 * 260) {
-    comms_request_map_region(clat, clon, map_layer_get_fetch_radius_m(s_map_layer));
-  }
-}
-#endif
 
 static void vehicle_refresh_timer_cb(void *ctx) {
   s_vehicle_timer = NULL;
@@ -274,9 +243,9 @@ void main_map_touch_handler(const TouchEvent *event, void *context) {
       s_touch_last_x = event->x;
       s_touch_last_y = event->y;
       s_touch_total_move = 0;
-      if (s_pan_fetch_timer) {
-        app_timer_cancel(s_pan_fetch_timer);
-        s_pan_fetch_timer = NULL;
+      if (s_map_fetch_timer) {
+        app_timer_cancel(s_map_fetch_timer);
+        s_map_fetch_timer = NULL;
       }
       break;
     case TouchEvent_PositionUpdate:
@@ -303,8 +272,7 @@ void main_map_touch_handler(const TouchEvent *event, void *context) {
             });
           }
         } else {
-          if (s_pan_fetch_timer) app_timer_cancel(s_pan_fetch_timer);
-          s_pan_fetch_timer = app_timer_register(240, pan_fetch_timer_cb, NULL);
+          schedule_map_fetch_check(220);
         }
       }
       break;
@@ -346,13 +314,9 @@ static void apply_mode(MainViewMode new_mode, bool animate) {
     app_timer_cancel(s_vehicle_timer);
     s_vehicle_timer = NULL;
   }
-  if (s_pan_fetch_timer) {
-    app_timer_cancel(s_pan_fetch_timer);
-    s_pan_fetch_timer = NULL;
-  }
-  if (s_saved_map_timer) {
-    app_timer_cancel(s_saved_map_timer);
-    s_saved_map_timer = NULL;
+  if (s_map_fetch_timer) {
+    app_timer_cancel(s_map_fetch_timer);
+    s_map_fetch_timer = NULL;
   }
 
   switch (s_mode) {
@@ -361,20 +325,20 @@ static void apply_mode(MainViewMode new_mode, bool animate) {
       map_layer_set_highlighted_nearby(s_map_layer, -1);
       map_layer_set_highlighted_saved_stop(s_map_layer, -1);
       map_layer_center_on_user(s_map_layer);
-      restore_user_map_if_far();
       animate_layer_to(s_map_layer, GRect(0, 0, w, h_third), animate);
       animate_layer_to(s_nearby_layer, GRect(0, h_third, w, h_two_thirds), animate);
       animate_layer_to(s_dest_layer, GRect(0, -h_two_thirds, w, h_two_thirds), animate);
+      schedule_map_fetch_check(220);
       break;
 
     case MODE_NEARBY_LIST:
       map_layer_set_mode(s_map_layer, MAP_MODE_TOP_PASSIVE);
       map_layer_set_highlighted_saved_stop(s_map_layer, -1);
       map_layer_set_highlighted_nearby(s_map_layer, s_nearby_idx);
-      restore_user_map_if_far();
       animate_layer_to(s_map_layer, GRect(0, 0, w, h_third), animate);
       animate_layer_to(s_nearby_layer, GRect(0, h_third, w, h_two_thirds), animate);
       animate_layer_to(s_dest_layer, GRect(0, -h_two_thirds, w, h_two_thirds), animate);
+      schedule_map_fetch_check(220);
       break;
 
     case MODE_DESTINATIONS:
@@ -393,6 +357,7 @@ static void apply_mode(MainViewMode new_mode, bool animate) {
       animate_layer_to(s_nearby_layer, GRect(0, h, w, h_two_thirds), animate);
       animate_layer_to(s_dest_layer, GRect(0, -h_two_thirds, w, h_two_thirds), animate);
       s_vehicle_timer = app_timer_register(25000, vehicle_refresh_timer_cb, NULL);
+      schedule_map_fetch_check(220);
       break;
   }
 
@@ -728,6 +693,7 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
       s_nearby_idx--;
       ensure_nearby_visible();
       map_layer_set_highlighted_nearby(s_map_layer, s_nearby_idx);
+      schedule_map_fetch_check(220);
       layer_mark_dirty(s_nearby_layer);
     } else {
       apply_mode(MODE_LANDING, true);
@@ -740,7 +706,9 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
       layer_mark_dirty(s_dest_layer);
     }
   } else if (s_mode == MODE_FULL_MAP) {
-    map_layer_zoom_in(s_map_layer);
+    if (map_layer_zoom_in(s_map_layer)) {
+      schedule_map_fetch_check(220);
+    }
   }
 }
 
@@ -757,6 +725,7 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
       s_nearby_idx++;
       ensure_nearby_visible();
       map_layer_set_highlighted_nearby(s_map_layer, s_nearby_idx);
+      schedule_map_fetch_check(220);
       layer_mark_dirty(s_nearby_layer);
     }
   } else if (s_mode == MODE_DESTINATIONS) {
@@ -770,7 +739,9 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
       apply_mode(MODE_LANDING, true);
     }
   } else if (s_mode == MODE_FULL_MAP) {
-    map_layer_zoom_out(s_map_layer);
+    if (map_layer_zoom_out(s_map_layer)) {
+      schedule_map_fetch_check(220);
+    }
   }
 }
 
@@ -823,7 +794,7 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
 
 static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
   vibes_short_pulse();
-  comms_request_init_sync();
+  comms_request_init_sync(s_map_layer ? map_layer_get_fetch_radius_m(s_map_layer) : 900);
   if (s_nearby_layer) layer_mark_dirty(s_nearby_layer);
 }
 
@@ -873,6 +844,7 @@ static void window_appear(Window *window) {
   s_window_visible = true;
   update_touch_subscription();
   map_layer_set_active(s_map_layer, true);
+  schedule_map_fetch_check(200);
   if (s_mode == MODE_FULL_MAP && !s_vehicle_timer) {
     s_vehicle_timer = app_timer_register(25000, vehicle_refresh_timer_cb, NULL);
   }
@@ -904,13 +876,9 @@ static void window_unload(Window *window) {
     app_timer_cancel(s_vehicle_timer);
     s_vehicle_timer = NULL;
   }
-  if (s_pan_fetch_timer) {
-    app_timer_cancel(s_pan_fetch_timer);
-    s_pan_fetch_timer = NULL;
-  }
-  if (s_saved_map_timer) {
-    app_timer_cancel(s_saved_map_timer);
-    s_saved_map_timer = NULL;
+  if (s_map_fetch_timer) {
+    app_timer_cancel(s_map_fetch_timer);
+    s_map_fetch_timer = NULL;
   }
   map_layer_destroy(s_map_layer);
   s_map_layer = NULL;
