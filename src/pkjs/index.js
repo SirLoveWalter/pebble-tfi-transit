@@ -27,6 +27,8 @@ var RESP_DIR_LEG = 21;
 var RESP_ROUTE_POLY = 22;
 var RESP_STATUS = 23;
 
+var LAST_LOC_KEY = "tfi_last_loc_v1";
+
 var currentAnchor = {
   lat: 53.3498,
   lon: -6.2603,
@@ -35,21 +37,30 @@ var currentAnchor = {
 };
 var cachedNearby = [];
 var cachedMapStops = [];
+var recentMapStops = [];
 var lastDetailStop = null;
 
-// Reliable FIFO AppMessage queue with retry
-var sendQueue = [];
+// 2-tier priority FIFO AppMessage queue (user taps & map primitives jump ahead of background blobs)
+var highQueue = [];
+var normalQueue = [];
+var activeQueue = null;
 var sending = false;
 
 function pumpQueue() {
-  if (sending || sendQueue.length === 0) return;
-  var item = sendQueue[0];
+  if (sending) return;
+  var q = (highQueue.length > 0) ? highQueue : ((normalQueue.length > 0) ? normalQueue : null);
+  if (!q) return;
+  var item = q[0];
+  activeQueue = q;
   sending = true;
   Pebble.sendAppMessage(
     item.msg,
     function () {
       sending = false;
-      sendQueue.shift();
+      if (activeQueue && activeQueue.length > 0 && activeQueue[0] === item) {
+        activeQueue.shift();
+      }
+      activeQueue = null;
       pumpQueue();
     },
     function (err) {
@@ -59,15 +70,23 @@ function pumpQueue() {
         setTimeout(pumpQueue, 120);
       } else {
         console.log("AppMessage drop after retries: " + JSON.stringify(err));
-        sendQueue.shift();
+        if (activeQueue && activeQueue.length > 0 && activeQueue[0] === item) {
+          activeQueue.shift();
+        }
+        activeQueue = null;
         pumpQueue();
       }
     }
   );
 }
 
-function enqueue(msg) {
-  sendQueue.push({ msg: msg, retries: 0 });
+function enqueue(msg, highPriority) {
+  var obj = { msg: msg, retries: 0 };
+  if (highPriority) {
+    highQueue.push(obj);
+  } else {
+    normalQueue.push(obj);
+  }
   pumpQueue();
 }
 
@@ -79,7 +98,25 @@ function inIrelandBounds(lat, lon) {
   return lat >= 51.35 && lat <= 55.45 && lon >= -10.70 && lon <= -5.35;
 }
 
-function resolveUserLocation(cb) {
+function readCachedLoc() {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      var raw = localStorage.getItem(LAST_LOC_KEY);
+      if (raw) return JSON.parse(raw);
+    }
+  } catch (e) {}
+  return null;
+}
+
+function writeCachedLoc(lat, lon, area) {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      localStorage.setItem(LAST_LOC_KEY, JSON.stringify({ lat: lat, lon: lon, area: area }));
+    }
+  } catch (e) {}
+}
+
+function resolveUserLocation(cb, onAreaResolved) {
   var settings = dests.getSettings();
   if (settings.locationMode === "custom" &&
       typeof settings.customLat === "number" &&
@@ -93,13 +130,14 @@ function resolveUserLocation(cb) {
     return;
   }
 
+  var cached = readCachedLoc();
   var done = false;
   var timer = setTimeout(function () {
     if (done) return;
     done = true;
     currentAnchor.gpsLive = false;
     cb(currentAnchor);
-  }, 5500);
+  }, 4000);
 
   if (typeof navigator !== "undefined" && navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
@@ -113,9 +151,23 @@ function resolveUserLocation(cb) {
           currentAnchor.lat = lat;
           currentAnchor.lon = lon;
           currentAnchor.gpsLive = true;
+          var initialArea = "Ireland";
+          if (cached && cached.area &&
+              transit.haversineMeters(cached.lat, cached.lon, lat, lon) < 3000) {
+            initialArea = cached.area;
+          }
+          currentAnchor.area = initialArea;
+          cb(currentAnchor);
+
           transit.reverseAreaName(lat, lon, function (area) {
-            currentAnchor.area = area;
-            cb(currentAnchor);
+            if (area && inIrelandBounds(currentAnchor.lat, currentAnchor.lon) &&
+                transit.haversineMeters(currentAnchor.lat, currentAnchor.lon, lat, lon) < 1000) {
+              currentAnchor.area = area;
+              writeCachedLoc(lat, lon, area);
+              if (area !== initialArea && typeof onAreaResolved === "function") {
+                onAreaResolved(currentAnchor);
+              }
+            }
           });
         } else {
           // Emulator / non-Ireland coordinates fall back cleanly to Dublin center
@@ -136,7 +188,7 @@ function resolveUserLocation(cb) {
         currentAnchor.gpsLive = false;
         cb(currentAnchor);
       },
-      { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+      { enableHighAccuracy: false, timeout: 3800, maximumAge: 120000 }
     );
   } else {
     clearTimeout(timer);
@@ -147,7 +199,7 @@ function resolveUserLocation(cb) {
 
 function sendDestinations(lat, lon) {
   var list = dests.getDestinationsWithDistance(lat, lon);
-  enqueue({ Cmd: RESP_DEST_BEGIN, Total: list.length });
+  enqueue({ Cmd: RESP_DEST_BEGIN, Total: list.length }, false);
   for (var i = 0; i < list.length; i++) {
     var d = list[i];
     enqueue({
@@ -160,13 +212,13 @@ function sendDestinations(lat, lon) {
       RadiusM: d.dist100m,
       LatE5: toE5(d.lat),
       LonE5: toE5(d.lon)
-    });
+    }, false);
   }
 }
 
 function sendNearbyStops(nearby) {
   cachedNearby = nearby || [];
-  enqueue({ Cmd: RESP_NEARBY_BEGIN, Total: cachedNearby.length });
+  enqueue({ Cmd: RESP_NEARBY_BEGIN, Total: cachedNearby.length }, false);
   for (var i = 0; i < cachedNearby.length; i++) {
     var it = cachedNearby[i];
     var packedMetaB = (it.mode & 0x0f) | (it.isLive ? 16 : 0) | (it.cancelled ? 32 : 0);
@@ -184,11 +236,11 @@ function sendNearbyStops(nearby) {
       MetaC: it.delayMin || 0,
       LatE5: toE5(it.lat),
       LonE5: toE5(it.lon)
-    });
+    }, false);
   }
 }
 
-function sendBlobChunks(cmd, chunks, origLat, origLon) {
+function sendBlobChunks(cmd, chunks, origLat, origLon, highPriority) {
   for (var i = 0; i < chunks.length; i++) {
     enqueue({
       Cmd: cmd,
@@ -197,7 +249,30 @@ function sendBlobChunks(cmd, chunks, origLat, origLon) {
       LatE5: toE5(origLat),
       LonE5: toE5(origLon),
       Blob: chunks[i]
-    });
+    }, Boolean(highPriority));
+  }
+}
+
+function mergeRecentStops(stops) {
+  if (!stops || !stops.length) return;
+  for (var i = 0; i < stops.length; i++) {
+    var s = stops[i];
+    if (!s || !s.stopId) continue;
+    var found = -1;
+    for (var j = 0; j < recentMapStops.length; j++) {
+      if (recentMapStops[j].stopId === s.stopId) {
+        found = j;
+        break;
+      }
+    }
+    if (found >= 0) {
+      recentMapStops[found] = s;
+    } else {
+      recentMapStops.unshift(s);
+    }
+  }
+  if (recentMapStops.length > 80) {
+    recentMapStops.length = 80;
   }
 }
 
@@ -205,30 +280,46 @@ function fetchAndPushMapRegion(lat, lon, radiusM, includeNearby) {
   var settings = dests.getSettings();
   var r = radiusM || 900;
 
-  transit.fetchNearbyStops(lat, lon, r, function (err, res) {
-    if (!err && res) {
-      if (includeNearby) {
-        sendNearbyStops(res.nearby);
-      }
-      cachedMapStops = res.mapStops || [];
-      var stopChunks = mapData.packMapStopsBlob(cachedMapStops, lat, lon);
-      sendBlobChunks(RESP_MAP_STOPS_BLOB, stopChunks, lat, lon);
-    } else if (includeNearby) {
-      enqueue({ Cmd: RESP_STATUS, Status: 1, Title: "TFI API unreachable" });
+  // Kick off vector tiles first so roads & parks render fast
+  mapData.fetchMapRoads(lat, lon, Math.min(r, 1500), function (err, polys) {
+    if (!err && polys) {
+      var roadChunks = mapData.packRoadsChunks(polys, lat, lon);
+      sendBlobChunks(RESP_ROADS_BLOB, roadChunks, lat, lon, true);
     }
   });
+
+  if (includeNearby) {
+    transit.fetchNearbyStops(lat, lon, r, function (err, res) {
+      if (!err && res) {
+        sendNearbyStops(res.nearby);
+        cachedMapStops = res.mapStops || [];
+        mergeRecentStops(cachedMapStops);
+        var stopChunks = mapData.packMapStopsBlob(cachedMapStops, lat, lon);
+        sendBlobChunks(RESP_MAP_STOPS_BLOB, stopChunks, lat, lon, true);
+      } else {
+        enqueue({ Cmd: RESP_STATUS, Status: 1, Title: "TFI API unreachable" }, true);
+      }
+    }, function (earlyStops) {
+      cachedMapStops = earlyStops || [];
+      mergeRecentStops(cachedMapStops);
+      var earlyChunks = mapData.packMapStopsBlob(cachedMapStops, lat, lon);
+      sendBlobChunks(RESP_MAP_STOPS_BLOB, earlyChunks, lat, lon, true);
+    });
+  } else {
+    transit.fetchMapStopsOnly(lat, lon, r, function (err, res) {
+      if (!err && res && res.mapStops) {
+        cachedMapStops = res.mapStops;
+        mergeRecentStops(cachedMapStops);
+        var stopChunks = mapData.packMapStopsBlob(cachedMapStops, lat, lon);
+        sendBlobChunks(RESP_MAP_STOPS_BLOB, stopChunks, lat, lon, true);
+      }
+    });
+  }
 
   transit.fetchLiveVehicles(lat, lon, Math.max(r, 1100), settings.ntaApiKey, function (err, vehs) {
     if (!err && vehs) {
       var vehChunks = mapData.packVehiclesBlob(vehs, lat, lon);
-      sendBlobChunks(RESP_VEHICLES_BLOB, vehChunks, lat, lon);
-    }
-  });
-
-  mapData.fetchMapRoads(lat, lon, Math.min(r, 1500), function (err, polys) {
-    if (!err && polys) {
-      var roadChunks = mapData.packRoadsChunks(polys, lat, lon);
-      sendBlobChunks(RESP_ROADS_BLOB, roadChunks, lat, lon);
+      sendBlobChunks(RESP_VEHICLES_BLOB, vehChunks, lat, lon, false);
     }
   });
 }
@@ -248,52 +339,77 @@ function runFullSync(force) {
       LonE5: toE5(loc.lon),
       Title: loc.area,
       MetaA: loc.gpsLive ? 1 : 0
-    });
-    sendDestinations(loc.lat, loc.lon);
+    }, true);
     fetchAndPushMapRegion(loc.lat, loc.lon, 900, true);
+    sendDestinations(loc.lat, loc.lon);
+  }, function (updatedLoc) {
+    enqueue({
+      Cmd: RESP_LOCATION,
+      LatE5: toE5(updatedLoc.lat),
+      LonE5: toE5(updatedLoc.lon),
+      Title: updatedLoc.area,
+      MetaA: updatedLoc.gpsLive ? 1 : 0
+    }, true);
   });
+}
+
+function stopNameMatches(a, b) {
+  var na = String(a || "").trim().toLowerCase();
+  var nb = String(b || "").trim().toLowerCase();
+  if (!na || !nb) return false;
+  return na === nb || na.indexOf(nb) === 0 || nb.indexOf(na) === 0;
 }
 
 function handleGetStopDetail(payload) {
   var idx = typeof payload.Index === "number" ? payload.Index : -1;
+  var hasCoords = Boolean(payload.LatE5 || payload.LonE5);
   var stopId = null;
-  var stopLat = payload.LatE5 ? (payload.LatE5 / 100000) : currentAnchor.lat;
-  var stopLon = payload.LonE5 ? (payload.LonE5 / 100000) : currentAnchor.lon;
+  var stopLat = hasCoords ? (payload.LatE5 / 100000) : currentAnchor.lat;
+  var stopLon = hasCoords ? (payload.LonE5 / 100000) : currentAnchor.lon;
   var stopName = payload.Title || "";
 
-  if (idx >= 0 && idx < cachedNearby.length) {
+  if (idx >= 0 && idx < cachedNearby.length &&
+      (!hasCoords || transit.haversineMeters(cachedNearby[idx].lat, cachedNearby[idx].lon, stopLat, stopLon) < 150)) {
     stopId = cachedNearby[idx].stopId;
     stopLat = cachedNearby[idx].lat;
     stopLon = cachedNearby[idx].lon;
     stopName = cachedNearby[idx].stopName;
   } else if (lastDetailStop &&
-             transit.haversineMeters(lastDetailStop.lat, lastDetailStop.lon, stopLat, stopLon) < 35) {
+             transit.haversineMeters(lastDetailStop.lat, lastDetailStop.lon, stopLat, stopLon) < 20 &&
+             (!stopName || stopNameMatches(lastDetailStop.stopName, stopName))) {
     stopId = lastDetailStop.stopId;
     stopLat = lastDetailStop.lat;
     stopLon = lastDetailStop.lon;
     stopName = lastDetailStop.stopName || stopName;
   } else {
-    var bestDist = 120;
-    var bestMatch = null;
-    for (var i = 0; i < cachedMapStops.length; i++) {
-      var dMap = transit.haversineMeters(cachedMapStops[i].lat, cachedMapStops[i].lon, stopLat, stopLon);
-      if (dMap < bestDist) {
-        bestDist = dMap;
-        bestMatch = cachedMapStops[i];
+    var lists = [cachedMapStops, recentMapStops, cachedNearby];
+    var bestNameMatch = null;
+    var bestNameDist = 45;
+    var bestAnyMatch = null;
+    var bestAnyDist = 120;
+
+    for (var li = 0; li < lists.length; li++) {
+      var arr = lists[li];
+      for (var i = 0; i < arr.length; i++) {
+        var cand = arr[i];
+        var cname = cand.name || cand.stopName || "";
+        var d = transit.haversineMeters(cand.lat, cand.lon, stopLat, stopLon);
+        if (stopName && d <= bestNameDist && stopNameMatches(cname, stopName)) {
+          bestNameDist = d;
+          bestNameMatch = cand;
+        }
+        if (d < bestAnyDist) {
+          bestAnyDist = d;
+          bestAnyMatch = cand;
+        }
       }
     }
-    for (var j = 0; j < cachedNearby.length; j++) {
-      var dNb = transit.haversineMeters(cachedNearby[j].lat, cachedNearby[j].lon, stopLat, stopLon);
-      if (dNb < bestDist) {
-        bestDist = dNb;
-        bestMatch = cachedNearby[j];
-      }
-    }
-    if (bestMatch) {
-      stopId = bestMatch.stopId;
-      stopLat = bestMatch.lat;
-      stopLon = bestMatch.lon;
-      stopName = bestMatch.name || bestMatch.stopName || stopName;
+    var chosen = bestNameMatch || bestAnyMatch;
+    if (chosen) {
+      stopId = chosen.stopId;
+      stopLat = chosen.lat;
+      stopLon = chosen.lon;
+      stopName = chosen.name || chosen.stopName || stopName;
     }
   }
 
@@ -303,7 +419,7 @@ function handleGetStopDetail(payload) {
   transit.fetchStopDetail(stopId, stopLat, stopLon, stopName, currentAnchor.lat, currentAnchor.lon, pastMinutes,
     function (err, detail) {
       if (err || !detail) {
-        enqueue({ Cmd: RESP_STATUS, Status: 2, Title: "Departures unavailable" });
+        enqueue({ Cmd: RESP_STATUS, Status: 2, Title: "Departures unavailable" }, true);
         return;
       }
       if (detail.stopId) {
@@ -324,7 +440,7 @@ function handleGetStopDetail(payload) {
         MetaB: detail.walkMin || 1,
         LatE5: toE5(detail.lat),
         LonE5: toE5(detail.lon)
-      });
+      }, true);
       for (var i = 0; i < detail.items.length; i++) {
         var it = detail.items[i];
         var packedMetaB = (it.mode & 0x0f) | (it.isLive ? 16 : 0) | (it.cancelled ? 32 : 0);
@@ -339,7 +455,7 @@ function handleGetStopDetail(payload) {
           MetaA: typeof it.etaMins === "number" ? it.etaMins : -999,
           MetaB: packedMetaB,
           MetaC: it.delayMin || 0
-        });
+        }, true);
       }
     });
 }
@@ -356,7 +472,7 @@ function handleGetDirections(payload) {
   transit.fetchDirections(currentAnchor.lat, currentAnchor.lon, toLat, toLon, itinIdx,
     function (err, res) {
       if (err || !res) {
-        enqueue({ Cmd: RESP_STATUS, Status: 3, Title: "No route found" });
+        enqueue({ Cmd: RESP_STATUS, Status: 3, Title: "No route found" }, true);
         return;
       }
       enqueue({
@@ -368,7 +484,7 @@ function handleGetDirections(payload) {
         Total: res.itinTotal,
         MetaA: res.transfers,
         MetaB: res.isLive ? 1 : 0
-      });
+      }, true);
       for (var i = 0; i < res.legs.length; i++) {
         var leg = res.legs[i];
         var packedMetaB = (leg.mode & 0x0f) | (leg.isLive ? 16 : 0);
@@ -383,11 +499,11 @@ function handleGetDirections(payload) {
           RadiusM: leg.distanceM,
           MetaA: leg.durationMin,
           MetaB: packedMetaB
-        });
+        }, true);
       }
       if (res.routePts && res.routePts.length > 0) {
         var polyChunks = mapData.packRoutePolyBlob(res.routePts, currentAnchor.lat, currentAnchor.lon);
-        sendBlobChunks(RESP_ROUTE_POLY, polyChunks, currentAnchor.lat, currentAnchor.lon);
+        sendBlobChunks(RESP_ROUTE_POLY, polyChunks, currentAnchor.lat, currentAnchor.lon, true);
       }
     });
 }
@@ -413,7 +529,7 @@ Pebble.addEventListener("appmessage", function (e) {
     transit.fetchLiveVehicles(vLat, vLon, Math.max(p.RadiusM || 1000, 1100), settings.ntaApiKey,
       function (err, vehs) {
         if (!err && vehs) {
-          sendBlobChunks(RESP_VEHICLES_BLOB, mapData.packVehiclesBlob(vehs, vLat, vLon), vLat, vLon);
+          sendBlobChunks(RESP_VEHICLES_BLOB, mapData.packVehiclesBlob(vehs, vLat, vLon), vLat, vLon, false);
         }
       });
   } else if (cmd === CMD_GET_STOP_DETAIL) {

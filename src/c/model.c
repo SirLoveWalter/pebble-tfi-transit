@@ -80,6 +80,12 @@ void model_init(void) {
   s_state.user_lon_e5 = -626030;
   s_state.map_origin_lat_e5 = 5334980;
   s_state.map_origin_lon_e5 = -626030;
+  s_state.stops_origin_lat_e5 = 5334980;
+  s_state.stops_origin_lon_e5 = -626030;
+  s_state.veh_origin_lat_e5 = 5334980;
+  s_state.veh_origin_lon_e5 = -626030;
+  s_state.roads_origin_lat_e5 = 5334980;
+  s_state.roads_origin_lon_e5 = -626030;
   snprintf(s_state.area_name, sizeof(s_state.area_name), "Dublin");
   s_state.nearby_loading = true;
   snprintf(s_state.status_msg, sizeof(s_state.status_msg), "Connecting to TFI...");

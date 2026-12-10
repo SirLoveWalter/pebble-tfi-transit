@@ -145,7 +145,7 @@ assert(decodeURIComponent(cfgUrl).indexOf("pastMins") >= 0, "Config page include
 console.log("Unit tests passed!");
 console.log("=== 2. Live Irish API Integration Tests ===");
 
-var pending = 5;
+var pending = 6;
 function doneOne(label) {
   console.log("[PASS]", label);
   pending--;
@@ -214,12 +214,49 @@ transit.fetchLiveVehicles(53.3498, -6.2603, 1500, "", function (err, vehs) {
   doneOne("Live Vehicles (Bustimes + Irish Rail)");
 });
 
-// E. Overpass Roads & River Liffey
+// E. Vector Map Geometry (Dublin River Liffey filled water/parks + detailed roads)
 mapData.fetchMapRoads(53.3498, -6.2603, 750, function (err, polys) {
   assert(!err && Array.isArray(polys), "Map roads error: " + err);
-  assert(polys.length >= 5, "Expected >=5 road/water ways in Dublin, got " + polys.length);
+  assert(polys.length >= 20, "Expected >=20 detailed map primitives in Dublin, got " + polys.length);
+  var areaPolys = polys.filter(function (p) { return p.kind === 6 || p.kind === 7; });
+  assert(areaPolys.length >= 1, "Expected filled water/park polygons in Dublin");
   var chunks = mapData.packRoadsChunks(polys, 53.3498, -6.2603);
-  assert(chunks.length >= 1 && chunks[0].length <= 420, "Road chunks packed under AppMessage budget");
-  console.log("  Overpass ways:", polys.length, "chunks:", chunks.length, "bytes0:", chunks[0].length);
-  doneOne("Overpass Vector Map Geometry");
+  assert(chunks.length >= 1 && chunks[0].length <= 980, "Road chunks packed under 980B AppMessage budget");
+  console.log("  Dublin vector primitives:", polys.length, "areas:", areaPolys.length,
+              "chunks:", chunks.length, "bytes0:", chunks[0].length);
+  doneOne("Dublin High-Detail Vector Map");
+});
+
+// F. Limerick Henry St -> Colbert Station Map Tap & High-Detail Map Regression
+transit.fetchMapStopsOnly(52.6600, -8.6311, 900, function (err, res) {
+  assert(!err && res && Array.isArray(res.mapStops), "Limerick mapStopsOnly error: " + err);
+  assert(res.mapStops.length > 12 && res.mapStops.length <= 40,
+         "Expected 13..40 stops in Limerick, got " + res.mapStops.length);
+  for (var i = 0; i < res.mapStops.length; i++) {
+    assert.strictEqual(res.mapStops[i].nearbyIdx, -1, "fetchMapStopsOnly must set nearbyIdx = -1");
+  }
+  var colbert = res.mapStops.find(function (s) {
+    return s.name.toLowerCase().indexOf("colbert") >= 0 && s.mode === 1;
+  }) || res.mapStops.find(function (s) {
+    return s.name.toLowerCase().indexOf("colbert") >= 0;
+  });
+  assert(colbert, "Colbert Station visible within 40 map stops from Henry St");
+  transit.fetchStopDetail(null, colbert.lat, colbert.lon, colbert.name, 52.6600, -8.6311, 5,
+    function (dErr, det) {
+      assert(!dErr && det, "Colbert stop detail error: " + dErr);
+      assert(det.stopName.toLowerCase().indexOf("colbert") >= 0,
+             "Expected Colbert details, got: " + det.stopName);
+      mapData.fetchMapRoads(52.6600, -8.6311, 900, function (rErr, lPolys) {
+        assert(!rErr && Array.isArray(lPolys), "Limerick map roads error: " + rErr);
+        assert(lPolys.length >= 30 && lPolys.length <= 160,
+               "Expected 30..160 Limerick map polys, got " + lPolys.length);
+        var chunks = mapData.packRoadsChunks(lPolys, 52.6600, -8.6311);
+        for (var c = 0; c < chunks.length; c++) {
+          assert(chunks[c].length <= 980, "Limerick road chunk <= 980B");
+        }
+        console.log("  Limerick Colbert resolved:", det.stopName, "| polys:", lPolys.length,
+                    "chunks:", chunks.length);
+        doneOne("Limerick Colbert Tap + Dense Map");
+      });
+    });
 });

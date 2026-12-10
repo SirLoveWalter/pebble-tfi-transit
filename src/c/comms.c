@@ -179,11 +179,13 @@ static void handle_map_stops_blob(DictionaryIterator *iter, AppState *st) {
   Tuple *blob = dict_find(iter, MESSAGE_KEY_Blob);
   if (!blob || blob->length < 1) return;
   int32_t seq = get_int(iter, MESSAGE_KEY_Seq, 0);
-  int32_t orig_lat = get_int(iter, MESSAGE_KEY_LatE5, st->map_origin_lat_e5);
-  int32_t orig_lon = get_int(iter, MESSAGE_KEY_LonE5, st->map_origin_lon_e5);
+  int32_t orig_lat = get_int(iter, MESSAGE_KEY_LatE5, st->stops_origin_lat_e5);
+  int32_t orig_lon = get_int(iter, MESSAGE_KEY_LonE5, st->stops_origin_lon_e5);
 
   if (seq == 0) {
     st->map_stop_count = 0;
+    st->stops_origin_lat_e5 = orig_lat;
+    st->stops_origin_lon_e5 = orig_lon;
     st->map_origin_lat_e5 = orig_lat;
     st->map_origin_lon_e5 = orig_lon;
   }
@@ -214,13 +216,13 @@ static void handle_vehicles_blob(DictionaryIterator *iter, AppState *st) {
   Tuple *blob = dict_find(iter, MESSAGE_KEY_Blob);
   if (!blob || blob->length < 1) return;
   int32_t seq = get_int(iter, MESSAGE_KEY_Seq, 0);
-  int32_t orig_lat = get_int(iter, MESSAGE_KEY_LatE5, st->map_origin_lat_e5);
-  int32_t orig_lon = get_int(iter, MESSAGE_KEY_LonE5, st->map_origin_lon_e5);
+  int32_t orig_lat = get_int(iter, MESSAGE_KEY_LatE5, st->veh_origin_lat_e5);
+  int32_t orig_lon = get_int(iter, MESSAGE_KEY_LonE5, st->veh_origin_lon_e5);
 
   if (seq == 0) {
     st->map_vehicle_count = 0;
-    st->map_origin_lat_e5 = orig_lat;
-    st->map_origin_lon_e5 = orig_lon;
+    st->veh_origin_lat_e5 = orig_lat;
+    st->veh_origin_lon_e5 = orig_lon;
   }
 
   const uint8_t *p = blob->value->data;
@@ -254,12 +256,14 @@ static void handle_roads_blob(DictionaryIterator *iter, AppState *st) {
   Tuple *blob = dict_find(iter, MESSAGE_KEY_Blob);
   if (!blob || blob->length < 1) return;
   int32_t seq = get_int(iter, MESSAGE_KEY_Seq, 0);
-  int32_t orig_lat = get_int(iter, MESSAGE_KEY_LatE5, st->map_origin_lat_e5);
-  int32_t orig_lon = get_int(iter, MESSAGE_KEY_LonE5, st->map_origin_lon_e5);
+  int32_t orig_lat = get_int(iter, MESSAGE_KEY_LatE5, st->roads_origin_lat_e5);
+  int32_t orig_lon = get_int(iter, MESSAGE_KEY_LonE5, st->roads_origin_lon_e5);
 
   if (seq == 0) {
     st->road_poly_count = 0;
     st->road_vert_count = 0;
+    st->roads_origin_lat_e5 = orig_lat;
+    st->roads_origin_lon_e5 = orig_lon;
     st->map_origin_lat_e5 = orig_lat;
     st->map_origin_lon_e5 = orig_lon;
   }

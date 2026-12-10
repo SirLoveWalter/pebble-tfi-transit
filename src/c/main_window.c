@@ -107,9 +107,9 @@ static void pan_fetch_timer_cb(void *ctx) {
   int32_t clat = 0, clon = 0;
   map_layer_get_center(s_map_layer, &clat, &clon);
   int16_t dx = 0, dy = 0;
-  model_latlon_to_meters(clat, clon, st->map_origin_lat_e5, st->map_origin_lon_e5, &dx, &dy);
+  model_latlon_to_meters(clat, clon, st->roads_origin_lat_e5, st->roads_origin_lon_e5, &dx, &dy);
   int32_t dist2 = (int32_t)dx * dx + (int32_t)dy * dy;
-  if (dist2 > 320 * 320) {
+  if (dist2 > 260 * 260) {
     comms_request_map_region(clat, clon, map_layer_get_fetch_radius_m(s_map_layer));
   }
 }
@@ -191,7 +191,7 @@ void main_map_touch_handler(const TouchEvent *event, void *context) {
           }
         } else {
           if (s_pan_fetch_timer) app_timer_cancel(s_pan_fetch_timer);
-          s_pan_fetch_timer = app_timer_register(450, pan_fetch_timer_cb, NULL);
+          s_pan_fetch_timer = app_timer_register(240, pan_fetch_timer_cb, NULL);
         }
       }
       break;
@@ -655,10 +655,10 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
     if (sel.has_selection && !sel.is_vehicle && sel.index >= 0 &&
         sel.index < (int16_t)st->map_stop_count) {
       const MapStop *ms = &st->map_stops[sel.index];
-      int32_t slat = st->map_origin_lat_e5, slon = st->map_origin_lon_e5;
-      model_meters_to_latlon(ms->dx_m, ms->dy_m, st->map_origin_lat_e5,
-                             st->map_origin_lon_e5, &slat, &slon);
-      comms_request_stop_detail(ms->nearby_idx, ms->name, slat, slon);
+      int32_t slat = st->stops_origin_lat_e5, slon = st->stops_origin_lon_e5;
+      model_meters_to_latlon(ms->dx_m, ms->dy_m, st->stops_origin_lat_e5,
+                             st->stops_origin_lon_e5, &slat, &slon);
+      comms_request_stop_detail(-1, ms->name, slat, slon);
       detail_window_push();
     } else {
       map_layer_center_on_user(s_map_layer);

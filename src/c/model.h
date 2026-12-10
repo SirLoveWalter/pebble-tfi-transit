@@ -4,10 +4,10 @@
 
 #define MAX_NEARBY       12
 #define MAX_DESTINATIONS 8
-#define MAX_MAP_STOPS    24
+#define MAX_MAP_STOPS    40
 #define MAX_MAP_VEHICLES 28
-#define MAX_ROAD_POLYS   64
-#define MAX_ROAD_VERTS   360
+#define MAX_ROAD_POLYS   160
+#define MAX_ROAD_VERTS   960
 #define MAX_DETAIL_ITEMS 24
 #define MAX_DIR_LEGS     8
 #define MAX_ROUTE_PTS    80
@@ -35,7 +35,10 @@ typedef enum {
   ROAD_MINOR = 2,
   ROAD_WATER = 3,
   ROAD_RAIL = 4,
-  ROAD_TRAM = 5
+  ROAD_TRAM = 5,
+  ROAD_WATER_AREA = 6,
+  ROAD_PARK = 7,
+  ROAD_PATH = 8
 } RoadKind;
 
 typedef enum {
@@ -180,9 +183,15 @@ typedef struct {
   bool gps_live;
   bool has_location;
 
-  // Map data origin (dx_m/dy_m on map stops/vehicles/roads are relative to this)
+  // Map data origins (per-primitive to avoid origin skew during async pan fetches)
   int32_t map_origin_lat_e5;
   int32_t map_origin_lon_e5;
+  int32_t stops_origin_lat_e5;
+  int32_t stops_origin_lon_e5;
+  int32_t veh_origin_lat_e5;
+  int32_t veh_origin_lon_e5;
+  int32_t roads_origin_lat_e5;
+  int32_t roads_origin_lon_e5;
 
   // Nearby stops list (ordered by proximity)
   uint8_t nearby_count;

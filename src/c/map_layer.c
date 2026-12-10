@@ -132,7 +132,7 @@ static void update_badge_layout(MapLayer *map_layer) {
     const MapStop *ms = &st->map_stops[data->selection.index];
     int16_t udx = 0, udy = 0;
     model_latlon_to_meters(st->user_lat_e5, st->user_lon_e5,
-                           st->map_origin_lat_e5, st->map_origin_lon_e5,
+                           st->stops_origin_lat_e5, st->stops_origin_lon_e5,
                            &udx, &udy);
     int32_t ddx = (int32_t)ms->dx_m - (int32_t)udx;
     int32_t ddy = (int32_t)ms->dy_m - (int32_t)udy;
@@ -268,25 +268,66 @@ static void draw_pill(GContext *ctx, GRect rect, GColor fill, GColor border,
   }
 }
 
-static void draw_roads_and_water(GContext *ctx, const AppState *st, GRect bounds,
+static void draw_roads_and_water(GContext *ctx, const AppState *st, const MapLayerData *data, GRect bounds,
                                  int16_t cam_dx_m, int16_t cam_dy_m, uint16_t scale_x16) {
   int16_t hw = bounds.size.w / 2;
   int16_t hh = bounds.size.h / 2;
+  bool full_mode = (data->mode == MAP_MODE_FULL_EXPLORE || data->mode == MAP_MODE_FULL_ROUTE);
 
-  static const uint8_t passes[] = {ROAD_WATER, ROAD_MINOR, ROAD_MAJOR, ROAD_RAIL, ROAD_TRAM};
+  // Pass 0: filled areas (parks first, then rivers/lakes/harbors) via stack GPath
+  static const uint8_t area_passes[] = {ROAD_PARK, ROAD_WATER_AREA};
+  for (size_t pass = 0; pass < sizeof(area_passes); pass++) {
+    uint8_t target_kind = area_passes[pass];
+    GColor fill_col = (target_kind == ROAD_PARK) ? GColorMintGreen : GColorPictonBlue;
+    graphics_context_set_fill_color(ctx, fill_col);
+
+    for (uint8_t i = 0; i < st->road_poly_count; i++) {
+      const RoadPoly *rp = &st->road_polys[i];
+      if (rp->kind != target_kind || rp->count < 3 || rp->count > 48) continue;
+      if (rp->start_vert + rp->count > st->road_vert_count) continue;
+
+      GPoint pts[48];
+      int16_t minx = 32000, maxx = -32000, miny = 32000, maxy = -32000;
+      for (uint8_t j = 0; j < rp->count; j++) {
+        const RoadVertex *v = &st->road_verts[rp->start_vert + j];
+        GPoint pt = project_point(v->dx_m, v->dy_m, cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+        pts[j] = pt;
+        if (pt.x < minx) minx = pt.x;
+        if (pt.x > maxx) maxx = pt.x;
+        if (pt.y < miny) miny = pt.y;
+        if (pt.y > maxy) maxy = pt.y;
+      }
+      if (maxx < -10 || minx > bounds.size.w + 10 || maxy < -10 || miny > bounds.size.h + 10) {
+        continue;
+      }
+      GPath path = {
+        .num_points = rp->count,
+        .points = pts,
+        .rotation = 0,
+        .offset = GPointZero
+      };
+      gpath_draw_filled(ctx, &path);
+    }
+  }
+
+  // Pass 1: stroke geometry ordered bottom to top (waterways, paths, minor/major roads, rail, tram)
+  static const uint8_t passes[] = {ROAD_WATER, ROAD_PATH, ROAD_MINOR, ROAD_MAJOR, ROAD_RAIL, ROAD_TRAM};
   for (size_t pass = 0; pass < sizeof(passes); pass++) {
     uint8_t target_kind = passes[pass];
     GColor color = GColorLightGray;
     uint8_t width = 1;
     if (target_kind == ROAD_WATER) {
       color = GColorPictonBlue;
-      width = 4;
-    } else if (target_kind == ROAD_MINOR) {
+      width = 3;
+    } else if (target_kind == ROAD_PATH) {
       color = GColorLightGray;
+      width = 1;
+    } else if (target_kind == ROAD_MINOR) {
+      color = GColorDarkGray;
       width = 1;
     } else if (target_kind == ROAD_MAJOR) {
       color = GColorDarkGray;
-      width = 2;
+      width = (data->zoom_idx == 0 && full_mode) ? 3 : 2;
     } else if (target_kind == ROAD_RAIL) {
       color = GColorCobaltBlue;
       width = 2;
@@ -318,24 +359,25 @@ static void draw_roads_and_water(GContext *ctx, const AppState *st, GRect bounds
   }
 }
 
-static void draw_route_overlay(GContext *ctx, const AppState *st, GRect bounds,
-                               int16_t cam_dx_m, int16_t cam_dy_m, uint16_t scale_x16) {
+static void draw_route_overlay(GContext *ctx, const AppState *st, const MapLayerData *data, GRect bounds,
+                               uint16_t scale_x16) {
   if (st->directions.poly_count < 2) return;
   int16_t hw = bounds.size.w / 2;
   int16_t hh = bounds.size.h / 2;
 
-  int16_t orig_dx = 0, orig_dy = 0;
-  model_latlon_to_meters(st->directions.poly_origin_lat_e5, st->directions.poly_origin_lon_e5,
-                         st->map_origin_lat_e5, st->map_origin_lon_e5, &orig_dx, &orig_dy);
+  int16_t cam_dx_m = 0, cam_dy_m = 0;
+  model_latlon_to_meters(data->center_lat_e5, data->center_lon_e5,
+                         st->directions.poly_origin_lat_e5, st->directions.poly_origin_lon_e5,
+                         &cam_dx_m, &cam_dy_m);
 
   graphics_context_set_stroke_color(ctx, GColorBlack);
   graphics_context_set_stroke_width(ctx, 5);
-  GPoint prev = project_point(st->directions.poly_pts[0].dx_m + orig_dx,
-                              st->directions.poly_pts[0].dy_m + orig_dy,
+  GPoint prev = project_point(st->directions.poly_pts[0].dx_m,
+                              st->directions.poly_pts[0].dy_m,
                               cam_dx_m, cam_dy_m, scale_x16, hw, hh);
   for (uint8_t i = 1; i < st->directions.poly_count; i++) {
-    GPoint cur = project_point(st->directions.poly_pts[i].dx_m + orig_dx,
-                               st->directions.poly_pts[i].dy_m + orig_dy,
+    GPoint cur = project_point(st->directions.poly_pts[i].dx_m,
+                               st->directions.poly_pts[i].dy_m,
                                cam_dx_m, cam_dy_m, scale_x16, hw, hh);
     graphics_draw_line(ctx, prev, cur);
     prev = cur;
@@ -343,12 +385,12 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, GRect bounds,
 
   graphics_context_set_stroke_color(ctx, GColorOrange);
   graphics_context_set_stroke_width(ctx, 3);
-  prev = project_point(st->directions.poly_pts[0].dx_m + orig_dx,
-                       st->directions.poly_pts[0].dy_m + orig_dy,
+  prev = project_point(st->directions.poly_pts[0].dx_m,
+                       st->directions.poly_pts[0].dy_m,
                        cam_dx_m, cam_dy_m, scale_x16, hw, hh);
   for (uint8_t i = 1; i < st->directions.poly_count; i++) {
-    GPoint cur = project_point(st->directions.poly_pts[i].dx_m + orig_dx,
-                               st->directions.poly_pts[i].dy_m + orig_dy,
+    GPoint cur = project_point(st->directions.poly_pts[i].dx_m,
+                               st->directions.poly_pts[i].dy_m,
                                cam_dx_m, cam_dy_m, scale_x16, hw, hh);
     graphics_draw_line(ctx, prev, cur);
     prev = cur;
@@ -487,12 +529,12 @@ static void draw_vehicles(GContext *ctx, const AppState *st, const MapLayerData 
   }
 }
 
-static void draw_user_beacon(GContext *ctx, const AppState *st, GRect bounds,
-                             int16_t cam_dx_m, int16_t cam_dy_m, uint16_t scale_x16) {
+static void draw_user_beacon(GContext *ctx, const AppState *st, const MapLayerData *data, GRect bounds,
+                             uint16_t scale_x16) {
   int16_t udx = 0, udy = 0;
   model_latlon_to_meters(st->user_lat_e5, st->user_lon_e5,
-                         st->map_origin_lat_e5, st->map_origin_lon_e5, &udx, &udy);
-  GPoint upt = project_point(udx, udy, cam_dx_m, cam_dy_m, scale_x16,
+                         data->center_lat_e5, data->center_lon_e5, &udx, &udy);
+  GPoint upt = project_point(udx, udy, 0, 0, scale_x16,
                              bounds.size.w / 2, bounds.size.h / 2);
   if (!point_in_rect(upt, bounds, 12)) return;
 
@@ -654,10 +696,18 @@ static void map_layer_update_proc(Layer *layer, GContext *ctx) {
     data->initialized_center = true;
   }
 
-  int16_t cam_dx_m = 0, cam_dy_m = 0;
+  int16_t roads_cam_dx = 0, roads_cam_dy = 0;
+  int16_t stops_cam_dx = 0, stops_cam_dy = 0;
+  int16_t veh_cam_dx = 0, veh_cam_dy = 0;
   model_latlon_to_meters(data->center_lat_e5, data->center_lon_e5,
-                         st->map_origin_lat_e5, st->map_origin_lon_e5,
-                         &cam_dx_m, &cam_dy_m);
+                         st->roads_origin_lat_e5, st->roads_origin_lon_e5,
+                         &roads_cam_dx, &roads_cam_dy);
+  model_latlon_to_meters(data->center_lat_e5, data->center_lon_e5,
+                         st->stops_origin_lat_e5, st->stops_origin_lon_e5,
+                         &stops_cam_dx, &stops_cam_dy);
+  model_latlon_to_meters(data->center_lat_e5, data->center_lon_e5,
+                         st->veh_origin_lat_e5, st->veh_origin_lon_e5,
+                         &veh_cam_dx, &veh_cam_dy);
   uint16_t scale_x16 = k_zoom_m_per_px_x16[data->zoom_idx];
 
   graphics_context_set_fill_color(ctx, GColorWhite);
@@ -670,15 +720,15 @@ static void map_layer_update_proc(Layer *layer, GContext *ctx) {
     }
   }
 
-  draw_roads_and_water(ctx, st, bounds, cam_dx_m, cam_dy_m, scale_x16);
+  draw_roads_and_water(ctx, st, data, bounds, roads_cam_dx, roads_cam_dy, scale_x16);
 
   if (data->mode == MAP_MODE_FULL_ROUTE) {
-    draw_route_overlay(ctx, st, bounds, cam_dx_m, cam_dy_m, scale_x16);
+    draw_route_overlay(ctx, st, data, bounds, scale_x16);
   }
 
-  draw_stops(ctx, st, data, bounds, cam_dx_m, cam_dy_m, scale_x16);
-  draw_vehicles(ctx, st, data, bounds, cam_dx_m, cam_dy_m, scale_x16);
-  draw_user_beacon(ctx, st, bounds, cam_dx_m, cam_dy_m, scale_x16);
+  draw_stops(ctx, st, data, bounds, stops_cam_dx, stops_cam_dy, scale_x16);
+  draw_vehicles(ctx, st, data, bounds, veh_cam_dx, veh_cam_dy, scale_x16);
+  draw_user_beacon(ctx, st, data, bounds, scale_x16);
   draw_hud(ctx, st, data, bounds);
 }
 
@@ -866,10 +916,14 @@ bool map_layer_handle_tap(MapLayer *map_layer, int16_t x, int16_t y) {
   int16_t hw = bounds.size.w / 2;
   int16_t hh = bounds.size.h / 2;
 
-  int16_t cam_dx_m = 0, cam_dy_m = 0;
+  int16_t veh_cam_dx = 0, veh_cam_dy = 0;
+  int16_t stops_cam_dx = 0, stops_cam_dy = 0;
   model_latlon_to_meters(data->center_lat_e5, data->center_lon_e5,
-                         st->map_origin_lat_e5, st->map_origin_lon_e5,
-                         &cam_dx_m, &cam_dy_m);
+                         st->veh_origin_lat_e5, st->veh_origin_lon_e5,
+                         &veh_cam_dx, &veh_cam_dy);
+  model_latlon_to_meters(data->center_lat_e5, data->center_lon_e5,
+                         st->stops_origin_lat_e5, st->stops_origin_lon_e5,
+                         &stops_cam_dx, &stops_cam_dy);
   uint16_t scale_x16 = k_zoom_m_per_px_x16[data->zoom_idx];
 
   int32_t best_dist2 = 24 * 24;
@@ -879,7 +933,7 @@ bool map_layer_handle_tap(MapLayer *map_layer, int16_t x, int16_t y) {
 
   for (uint8_t i = 0; i < st->map_vehicle_count; i++) {
     GPoint pt = project_point(st->map_vehicles[i].dx_m, st->map_vehicles[i].dy_m,
-                              cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+                              veh_cam_dx, veh_cam_dy, scale_x16, hw, hh);
     int32_t dx = (int32_t)pt.x - x;
     int32_t dy = (int32_t)pt.y - y;
     int32_t d2 = dx * dx + dy * dy;
@@ -893,7 +947,7 @@ bool map_layer_handle_tap(MapLayer *map_layer, int16_t x, int16_t y) {
 
   for (uint8_t i = 0; i < st->map_stop_count; i++) {
     GPoint pt = project_point(st->map_stops[i].dx_m, st->map_stops[i].dy_m,
-                              cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+                              stops_cam_dx, stops_cam_dy, scale_x16, hw, hh);
     int32_t dx = (int32_t)pt.x - x;
     int32_t dy = (int32_t)pt.y - y;
     int32_t d2 = dx * dx + dy * dy;

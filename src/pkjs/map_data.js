@@ -50,7 +50,7 @@ function packMapStopsBlob(stops, origLat, origLon) {
   var chunks = [];
   var cur = [0];
   var count = 0;
-  var maxStops = Math.min(stops.length, 24);
+  var maxStops = Math.min(stops.length, 40);
 
   for (var i = 0; i < maxStops; i++) {
     var s = stops[i];
@@ -58,7 +58,7 @@ function packMapStopsBlob(stops, origLat, origLon) {
     var nameBytes = encodeAsciiBytes(s.name, 19);
     var recLen = 8 + nameBytes.length;
 
-    if (cur.length + recLen > 420 && count > 0) {
+    if (cur.length + recLen > 960 && count > 0) {
       cur[0] = count;
       chunks.push(cur);
       cur = [0];
@@ -97,7 +97,7 @@ function packVehiclesBlob(vehicles, origLat, origLon) {
     var dBytes = encodeAsciiBytes(v.dest || "", 15);
     var recLen = 10 + rBytes.length + dBytes.length;
 
-    if (cur.length + recLen > 420 && count > 0) {
+    if (cur.length + recLen > 960 && count > 0) {
       cur[0] = count;
       chunks.push(cur);
       cur = [0];
@@ -129,19 +129,30 @@ function packRoadsChunks(polylines, origLat, origLon) {
   var chunks = [];
   var cur = [0];
   var polyCount = 0;
+  var totalPolys = 0;
   var totalVerts = 0;
 
-  for (var i = 0; i < polylines.length && chunks.length < 4; i++) {
+  for (var i = 0; i < polylines.length && chunks.length < 8 && totalPolys < 155; i++) {
     var poly = polylines[i];
-    if (!poly.pts || poly.pts.length < 2) continue;
+    var isArea = (poly.kind === 6 || poly.kind === 7);
+    var minPts = isArea ? 3 : 2;
+    if (!poly.pts || poly.pts.length < minPts) continue;
+
     var pts = poly.pts;
-    if (pts.length > 14) {
-      pts = pts.slice(0, 14);
+    var maxVertsPerPoly = isArea ? 44 : 50;
+    if (pts.length > maxVertsPerPoly) {
+      var sampled = [];
+      var step = (pts.length - 1) / (maxVertsPerPoly - 1);
+      for (var s = 0; s < maxVertsPerPoly - 1; s++) {
+        sampled.push(pts[Math.floor(s * step)]);
+      }
+      sampled.push(pts[pts.length - 1]);
+      pts = sampled;
     }
-    if (totalVerts + pts.length > 350) break;
+    if (totalVerts + pts.length > 940) continue;
 
     var byteLen = 2 + pts.length * 4;
-    if (cur.length + byteLen > 420 && polyCount > 0) {
+    if (cur.length + byteLen > 960 && polyCount > 0) {
       cur[0] = polyCount;
       chunks.push(cur);
       cur = [0];
@@ -155,6 +166,7 @@ function packRoadsChunks(polylines, origLat, origLon) {
       pushI16(cur, m.dy);
     }
     polyCount++;
+    totalPolys++;
     totalVerts += pts.length;
   }
 
@@ -180,7 +192,7 @@ function packRoutePolyBlob(pts, origLat, origLon) {
   var cur = [0];
   var count = 0;
   for (var j = 0; j < sampled.length; j++) {
-    if (cur.length + 4 > 420 && count > 0) {
+    if (cur.length + 4 > 960 && count > 0) {
       cur[0] = count;
       chunks.push(cur);
       cur = [0];
@@ -290,15 +302,73 @@ function douglasPeucker(pts, epsM, origLat, origLon) {
 }
 
 // =========================================================================
-// Pure-ES5 OpenFreeMap MVT (.pbf) Vector Tile Decoder (transportation + waterway)
+// Pure-ES5 OpenFreeMap MVT (.pbf) Vector Tile Decoder (transportation + water + parks)
 // =========================================================================
 
+var TILE_TMPL_KEY = "tfi_mvt_tmpl_v1";
 var _tileTemplate = "https://tiles.openfreemap.org/planet/20261122_124456_pt/{z}/{x}/{y}.pbf";
 var _tileTemplateFetchedAt = 0;
+var _tileTemplateLoaded = false;
+var _tileTemplateRefreshing = false;
 var _tileCache = {};
 var _tileCacheKeys = [];
 var _roadCache = {};
 var _roadCacheKeys = [];
+
+function loadStoredTileTemplate() {
+  if (_tileTemplateLoaded) return;
+  _tileTemplateLoaded = true;
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      var raw = localStorage.getItem(TILE_TMPL_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.tmpl) {
+          _tileTemplate = parsed.tmpl;
+          _tileTemplateFetchedAt = parsed.ts || 0;
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+function saveStoredTileTemplate(tmpl) {
+  _tileTemplate = tmpl;
+  _tileTemplateFetchedAt = Date.now();
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      localStorage.setItem(TILE_TMPL_KEY, JSON.stringify({
+        tmpl: _tileTemplate,
+        ts: _tileTemplateFetchedAt
+      }));
+    }
+  } catch (e) {}
+}
+
+function refreshTileTemplate(cb) {
+  if (_tileTemplateRefreshing && !cb) return;
+  _tileTemplateRefreshing = true;
+  var xhr = new XMLHttpRequest();
+  xhr.open("GET", "https://tiles.openfreemap.org/planet", true);
+  try { xhr.setRequestHeader("User-Agent", UA); } catch (e) {}
+  xhr.timeout = 4000;
+  xhr.onreadystatechange = function () {
+    if (xhr.readyState !== 4) return;
+    _tileTemplateRefreshing = false;
+    if (xhr.status >= 200 && xhr.status < 300) {
+      try {
+        var tj = JSON.parse(xhr.responseText);
+        if (tj && Array.isArray(tj.tiles) && tj.tiles[0]) {
+          saveStoredTileTemplate(tj.tiles[0]);
+        }
+      } catch (e) {}
+    }
+    if (cb) cb(_tileTemplate);
+  };
+  xhr.ontimeout = function () { _tileTemplateRefreshing = false; if (cb) cb(_tileTemplate); };
+  xhr.onerror = function () { _tileTemplateRefreshing = false; if (cb) cb(_tileTemplate); };
+  xhr.send(null);
+}
 
 function readVarint(buf, posObj) {
   var val = 0;
@@ -379,22 +449,41 @@ function latLonToTileXY(lat, lon, z) {
   return { x: x, y: y };
 }
 
-function classifyMvtFeature(layerName, tags) {
-  if (layerName === "waterway") {
+function isWantedMvtLayer(name) {
+  return name === "transportation" || name === "waterway" ||
+         name === "water" || name === "landcover" || name === "park";
+}
+
+function classifyMvtFeature(layerName, tags, ftype) {
+  if (layerName === "waterway" && ftype === 2) {
     var wc = tags["class"] || "";
     if (wc === "river" || wc === "canal" || wc === "stream") {
       return 3; // ROAD_WATER
     }
     return 0;
   }
-  if (layerName === "water") {
+  if (layerName === "water" && ftype === 3) {
     var wr = tags["class"] || "";
-    if (wr === "river" || wr === "canal" || wr === "dock") {
-      return 3; // ROAD_WATER
+    if (wr === "river" || wr === "canal" || wr === "dock" ||
+        wr === "lake" || wr === "pond" || wr === "ocean") {
+      return 6; // ROAD_WATER_AREA
     }
     return 0;
   }
-  if (layerName === "transportation") {
+  if (layerName === "landcover" && ftype === 3) {
+    var lsub = tags["subclass"] || "";
+    var lcls = tags["class"] || "";
+    if (lsub === "park" || lsub === "recreation_ground" || lsub === "wood" ||
+        lsub === "forest" || lsub === "grass" || lsub === "meadow" ||
+        lsub === "garden" || lcls === "wood") {
+      return 7; // ROAD_PARK
+    }
+    return 0;
+  }
+  if (layerName === "park" && ftype === 3) {
+    return 7; // ROAD_PARK
+  }
+  if (layerName === "transportation" && ftype === 2) {
     var cls = tags["class"] || "";
     var sub = tags["subclass"] || "";
     if (sub === "tram" || sub === "light_rail" || cls === "transit") return 5; // ROAD_TRAM
@@ -403,12 +492,16 @@ function classifyMvtFeature(layerName, tags) {
       return 1; // ROAD_MAJOR
     }
     if (cls === "tertiary" || cls === "minor") return 2; // ROAD_MINOR
+    if (cls === "service" || cls === "pier" ||
+        (cls === "path" && (sub === "pedestrian" || sub === "footway"))) {
+      return 8; // ROAD_PATH
+    }
   }
   return 0;
 }
 
 function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
-  // Pass 1: collect layer name, extent, keys, values, and raw feature slices
+  // Pass 1: O(1) skip unwanted layers (~89% of tile bytes) before parsing features
   var name = "";
   var extent = 4096;
   var keys = [];
@@ -424,6 +517,7 @@ function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
       var nlen = readVarint(buf, p);
       name = readAscii(buf, p.pos, p.pos + nlen);
       p.pos += nlen;
+      if (!isWantedMvtLayer(name)) return;
     } else if (fno === 2 && wt === 2) {
       var flen = readVarint(buf, p);
       feats.push([p.pos, p.pos + flen]);
@@ -443,11 +537,10 @@ function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
     }
   }
 
-  if (name !== "transportation" && name !== "waterway" && name !== "water") {
-    return;
-  }
+  if (!isWantedMvtLayer(name)) return;
+  var isPolyLayer = (name === "water" || name === "landcover" || name === "park");
 
-  // Pass 2: parse LineString features (and river Polygon rings in water layer)
+  // Pass 2: parse LineStrings and exterior Polygon rings
   for (var fi = 0; fi < feats.length; fi++) {
     var fs = feats[fi][0];
     var fe = feats[fi][1];
@@ -475,8 +568,9 @@ function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
       }
     }
 
-    var allowPoly = (name === "water" && ftype === 3);
-    if ((ftype !== 2 && !allowPoly) || !geomSlice || !tagSlice) continue;
+    if ((isPolyLayer && ftype !== 3) || (!isPolyLayer && ftype !== 2) || !geomSlice || !tagSlice) {
+      continue;
+    }
 
     var tags = {};
     var tp = { pos: tagSlice[0] };
@@ -488,14 +582,15 @@ function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
       }
     }
 
-    var kind = classifyMvtFeature(name, tags);
+    var kind = classifyMvtFeature(name, tags, ftype);
     if (kind === 0) continue;
 
-    // Decode MVT geometry command stream
+    var isArea = (kind === 6 || kind === 7);
     var gp = { pos: geomSlice[0] };
     var cx = 0;
     var cy = 0;
     var curPts = [];
+    var rawRing = [];
 
     while (gp.pos < geomSlice[1]) {
       var cmdInt = readVarint(buf, gp);
@@ -503,15 +598,20 @@ function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
       var cmdCount = cmdInt >>> 3;
       if (cmdId === 1) { // MoveTo
         for (var m = 0; m < cmdCount && gp.pos < geomSlice[1]; m++) {
-          if (curPts.length >= 2) {
+          if (!isArea && curPts.length >= 2) {
             outPolys.push({ kind: kind, pts: curPts });
           }
           curPts = [];
+          rawRing = [];
           var dx1 = readVarint(buf, gp);
           var dy1 = readVarint(buf, gp);
           cx += (dx1 >>> 1) ^ -(dx1 & 1);
           cy += (dy1 >>> 1) ^ -(dy1 & 1);
-          curPts.push(tileXYToLatLon(z, xTile, yTile, cx, cy, extent));
+          if (isArea) {
+            rawRing.push([cx, cy]);
+          } else {
+            curPts.push(tileXYToLatLon(z, xTile, yTile, cx, cy, extent));
+          }
         }
       } else if (cmdId === 2) { // LineTo
         for (var l = 0; l < cmdCount && gp.pos < geomSlice[1]; l++) {
@@ -519,19 +619,40 @@ function decodeMvtLayer(buf, start, end, z, xTile, yTile, outPolys) {
           var dy2 = readVarint(buf, gp);
           cx += (dx2 >>> 1) ^ -(dx2 & 1);
           cy += (dy2 >>> 1) ^ -(dy2 & 1);
-          curPts.push(tileXYToLatLon(z, xTile, yTile, cx, cy, extent));
+          if (isArea) {
+            rawRing.push([cx, cy]);
+          } else {
+            curPts.push(tileXYToLatLon(z, xTile, yTile, cx, cy, extent));
+          }
         }
       } else if (cmdId === 7) { // ClosePath
-        if (allowPoly && curPts.length >= 2) {
-          curPts.push(curPts[0]);
+        if (isArea) {
+          if (rawRing.length >= 3) {
+            // MVT exterior rings have positive clockwise shoelace area in tile coordinates (y down)
+            var area2 = 0;
+            for (var ri = 0; ri < rawRing.length; ri++) {
+              var a = rawRing[ri];
+              var b = rawRing[(ri + 1) % rawRing.length];
+              area2 += (a[0] * b[1] - b[0] * a[1]);
+            }
+            if (area2 > 80) {
+              var latLonRing = [];
+              for (var rj = 0; rj < rawRing.length; rj++) {
+                latLonRing.push(tileXYToLatLon(z, xTile, yTile, rawRing[rj][0], rawRing[rj][1], extent));
+              }
+              outPolys.push({ kind: kind, pts: latLonRing });
+            }
+          }
+          rawRing = [];
+        } else {
+          if (curPts.length >= 2) {
+            outPolys.push({ kind: kind, pts: curPts });
+          }
+          curPts = [];
         }
-        if (curPts.length >= 2) {
-          outPolys.push({ kind: kind, pts: curPts });
-        }
-        curPts = [];
       }
     }
-    if (curPts.length >= 2) {
+    if (!isArea && curPts.length >= 2) {
       outPolys.push({ kind: kind, pts: curPts });
     }
   }
@@ -555,35 +676,64 @@ function decodeMvtTile(bytes, z, xTile, yTile) {
   return polys;
 }
 
-function getTileTemplate(cb) {
-  var now = Date.now();
-  if (_tileTemplateFetchedAt > 0 && (now - _tileTemplateFetchedAt) < 3600000) {
-    cb(_tileTemplate);
-    return;
-  }
-  var xhr = new XMLHttpRequest();
-  xhr.open("GET", "https://tiles.openfreemap.org/planet", true);
-  try { xhr.setRequestHeader("User-Agent", UA); } catch (e) {}
-  xhr.timeout = 4000;
-  xhr.onreadystatechange = function () {
-    if (xhr.readyState !== 4) return;
-    if (xhr.status >= 200 && xhr.status < 300) {
-      try {
-        var tj = JSON.parse(xhr.responseText);
-        if (tj && Array.isArray(tj.tiles) && tj.tiles[0]) {
-          _tileTemplate = tj.tiles[0];
-          _tileTemplateFetchedAt = Date.now();
-        }
-      } catch (e) {}
+function clipEdge(pts, insideFn, intersectFn) {
+  if (!pts || pts.length === 0) return [];
+  var out = [];
+  var prev = pts[pts.length - 1];
+  var prevIn = insideFn(prev);
+  for (var i = 0; i < pts.length; i++) {
+    var cur = pts[i];
+    var curIn = insideFn(cur);
+    if (curIn) {
+      if (!prevIn) out.push(intersectFn(prev, cur));
+      out.push(cur);
+    } else if (prevIn) {
+      out.push(intersectFn(prev, cur));
     }
-    cb(_tileTemplate);
-  };
-  xhr.ontimeout = function () { cb(_tileTemplate); };
-  xhr.onerror = function () { cb(_tileTemplate); };
-  xhr.send(null);
+    prev = cur;
+    prevIn = curIn;
+  }
+  return out;
 }
 
-function fetchSingleMvtTile(tmpl, z, x, y, cb) {
+function clipPolygonToBox(pts, box) {
+  var r = clipEdge(pts,
+    function (p) { return p.dx >= -box; },
+    function (a, b) {
+      var t = (-box - a.dx) / ((b.dx - a.dx) || 1e-9);
+      return { dx: -box, dy: a.dy + t * (b.dy - a.dy) };
+    });
+  r = clipEdge(r,
+    function (p) { return p.dx <= box; },
+    function (a, b) {
+      var t = (box - a.dx) / ((b.dx - a.dx) || 1e-9);
+      return { dx: box, dy: a.dy + t * (b.dy - a.dy) };
+    });
+  r = clipEdge(r,
+    function (p) { return p.dy >= -box; },
+    function (a, b) {
+      var t = (-box - a.dy) / ((b.dy - a.dy) || 1e-9);
+      return { dx: a.dx + t * (b.dx - a.dx), dy: -box };
+    });
+  r = clipEdge(r,
+    function (p) { return p.dy <= box; },
+    function (a, b) {
+      var t = (box - a.dy) / ((b.dy - a.dy) || 1e-9);
+      return { dx: a.dx + t * (b.dx - a.dx), dy: box };
+    });
+  return r;
+}
+
+function getTileTemplateImmediate() {
+  loadStoredTileTemplate();
+  var now = Date.now();
+  if (_tileTemplateFetchedAt === 0 || (now - _tileTemplateFetchedAt) > 86400000) {
+    refreshTileTemplate(null);
+  }
+  return _tileTemplate;
+}
+
+function fetchSingleMvtTile(tmpl, z, x, y, cb, didRetry) {
   var key = z + "/" + x + "/" + y;
   if (_tileCache[key]) {
     cb(null, _tileCache[key]);
@@ -603,7 +753,7 @@ function fetchSingleMvtTile(tmpl, z, x, y, cb) {
         var polys = decodeMvtTile(bytes, z, x, y);
         _tileCache[key] = polys;
         _tileCacheKeys.push(key);
-        if (_tileCacheKeys.length > 12) {
+        if (_tileCacheKeys.length > 24) {
           var old = _tileCacheKeys.shift();
           delete _tileCache[old];
         }
@@ -611,6 +761,10 @@ function fetchSingleMvtTile(tmpl, z, x, y, cb) {
       } catch (err) {
         cb(err, []);
       }
+    } else if ((xhr.status === 404 || xhr.status === 410) && !didRetry) {
+      refreshTileTemplate(function (newTmpl) {
+        fetchSingleMvtTile(newTmpl, z, x, y, cb, true);
+      });
     } else {
       cb(new Error("MVT HTTP " + xhr.status), []);
     }
@@ -630,7 +784,7 @@ function fetchMapRoads(lat, lon, radiusM, cb) {
   }
 
   var z = 14;
-  var spanFactor = (r <= 1050) ? 0.35 : 0.65;
+  var spanFactor = (r <= 1100) ? 0.65 : 0.85;
   var dlat = (r * spanFactor) / 111200;
   var dlon = (r * spanFactor) / 66500;
   var nw = latLonToTileXY(lat + dlat, lon - dlon, z);
@@ -646,80 +800,131 @@ function fetchMapRoads(lat, lon, radiusM, cb) {
     tiles.push(latLonToTileXY(lat, lon, z));
   }
 
-  getTileTemplate(function (tmpl) {
-    var pending = tiles.length;
-    var rawPolys = [];
-    var anyOk = false;
+  var tmpl = getTileTemplateImmediate();
+  var pending = tiles.length;
+  var rawPolys = [];
+  var anyOk = false;
 
-    for (var i = 0; i < tiles.length; i++) {
-      fetchSingleMvtTile(tmpl, z, tiles[i].x, tiles[i].y, function (err, tPolys) {
-        if (!err && tPolys) {
-          anyOk = true;
-          for (var j = 0; j < tPolys.length; j++) {
-            rawPolys.push(tPolys[j]);
-          }
+  for (var i = 0; i < tiles.length; i++) {
+    fetchSingleMvtTile(tmpl, z, tiles[i].x, tiles[i].y, function (err, tPolys) {
+      if (!err && tPolys) {
+        anyOk = true;
+        for (var j = 0; j < tPolys.length; j++) {
+          rawPolys.push(tPolys[j]);
         }
-        pending--;
-        if (pending > 0) return;
+      }
+      pending--;
+      if (pending > 0) return;
 
-        if (!anyOk) {
-          cb(new Error("Failed to fetch map tiles"), []);
-          return;
+      if (!anyOk) {
+        cb(new Error("Failed to fetch map tiles"), []);
+        return;
+      }
+
+      var maxBox = r * 1.15;
+      var buckets = { 6: [], 7: [], 3: [], 5: [], 4: [], 1: [], 2: [], 8: [] };
+
+      for (var k = 0; k < rawPolys.length; k++) {
+        var rp = rawPolys[k];
+        if (rp.kind === 6 || rp.kind === 7) {
+          var mPoly = [];
+          for (var pq = 0; pq < rp.pts.length; pq++) {
+            mPoly.push(latLonToMeters(rp.pts[pq].lat, rp.pts[pq].lon, lat, lon));
+          }
+          var clipped = clipPolygonToBox(mPoly, maxBox);
+          if (clipped.length < 3) continue;
+
+          var area2M = 0;
+          var bestAreaD2 = 1e12;
+          var llRing = [];
+          for (var ci = 0; ci < clipped.length; ci++) {
+            var ca = clipped[ci];
+            var cb2 = clipped[(ci + 1) % clipped.length];
+            area2M += (ca.dx * cb2.dy - cb2.dx * ca.dy);
+            var cd2 = ca.dx * ca.dx + ca.dy * ca.dy;
+            if (cd2 < bestAreaD2) bestAreaD2 = cd2;
+            llRing.push({
+              lat: lat + ca.dy / 111200,
+              lon: lon + ca.dx / 66500
+            });
+          }
+          var areaM2 = Math.abs(area2M) / 2;
+          if (rp.kind === 7 && areaM2 < 2500) continue;
+          if (rp.kind === 6 && areaM2 < 600) continue;
+
+          var simpPoly = douglasPeucker(llRing.concat([llRing[0]]), 12, lat, lon);
+          if (simpPoly.length > 1) simpPoly.pop();
+          if (simpPoly.length > 40) {
+            simpPoly = douglasPeucker(simpPoly.concat([simpPoly[0]]), 24, lat, lon);
+            if (simpPoly.length > 1) simpPoly.pop();
+          }
+          if (simpPoly.length >= 3) {
+            buckets[rp.kind].push({ kind: rp.kind, pts: simpPoly, dist2: bestAreaD2 });
+          }
+          continue;
         }
 
-        // Filter to viewport, compute distance from center, and Douglas-Peucker simplify
-        var maxBox = r * 1.15;
-        var buckets = { 3: [], 1: [], 5: [], 4: [], 2: [] };
-        for (var k = 0; k < rawPolys.length; k++) {
-          var rp = rawPolys[k];
-          var bestD2 = 1e12;
-          var inside = false;
-          for (var q = 0; q < rp.pts.length; q++) {
-            var m = latLonToMeters(rp.pts[q].lat, rp.pts[q].lon, lat, lon);
-            if (Math.abs(m.dx) <= maxBox && Math.abs(m.dy) <= maxBox) {
-              inside = true;
-            }
-            var d2 = m.dx * m.dx + m.dy * m.dy;
-            if (d2 < bestD2) bestD2 = d2;
+        var bestD2 = 1e12;
+        var hitsBox = false;
+        var prevM = null;
+        for (var q = 0; q < rp.pts.length; q++) {
+          var m = latLonToMeters(rp.pts[q].lat, rp.pts[q].lon, lat, lon);
+          if (Math.abs(m.dx) <= maxBox && Math.abs(m.dy) <= maxBox) {
+            hitsBox = true;
+          } else if (prevM) {
+            var outX = (prevM.dx < -maxBox && m.dx < -maxBox) || (prevM.dx > maxBox && m.dx > maxBox);
+            var outY = (prevM.dy < -maxBox && m.dy < -maxBox) || (prevM.dy > maxBox && m.dy > maxBox);
+            if (!outX && !outY) hitsBox = true;
           }
-          if (!inside) continue;
-          var simp = douglasPeucker(rp.pts, 18, lat, lon);
-          if (simp.length >= 2) {
-            var b = buckets[rp.kind] || buckets[2];
-            b.push({ kind: rp.kind, pts: simp, dist2: bestD2 });
-          }
+          prevM = m;
+          var d2 = m.dx * m.dx + m.dy * m.dy;
+          if (d2 < bestD2) bestD2 = d2;
         }
+        if (!hitsBox) continue;
 
-        // Sort each category closest-to-center first, then merge with balanced quotas
-        var quotas = [
-          { kind: 3, max: 10 }, // Water (Liffey / canals)
-          { kind: 1, max: 28 }, // Major streets
-          { kind: 5, max: 6 },  // Tram / Luas
-          { kind: 4, max: 6 },  // Rail / DART
-          { kind: 2, max: 14 }  // Minor streets
-        ];
-        var result = [];
-        for (var qi = 0; qi < quotas.length; qi++) {
-          var arr = buckets[quotas[qi].kind] || [];
-          arr.sort(function (a, b) { return a.dist2 - b.dist2; });
-          for (var ai = 0; ai < arr.length && ai < quotas[qi].max; ai++) {
-            result.push({ kind: arr[ai].kind, pts: arr[ai].pts });
-          }
+        var simp = douglasPeucker(rp.pts, 9, lat, lon);
+        if (simp.length >= 2) {
+          var b = buckets[rp.kind] || buckets[2];
+          b.push({ kind: rp.kind, pts: simp, dist2: bestD2 });
         }
-        if (result.length > 62) result = result.slice(0, 62);
+      }
 
-        if (result.length > 0) {
-          _roadCache[cacheKey] = { ts: now, polys: result };
-          _roadCacheKeys.push(cacheKey);
-          if (_roadCacheKeys.length > 10) {
-            var old = _roadCacheKeys.shift();
-            delete _roadCache[old];
-          }
+      var quotas = [
+        { kind: 6, max: 10 }, // Filled water areas
+        { kind: 7, max: 14 }, // Filled parks/greens
+        { kind: 3, max: 12 }, // Waterway strokes
+        { kind: 5, max: 10 }, // Tram / Luas
+        { kind: 4, max: 12 }, // Rail / DART
+        { kind: 1, max: 42 }, // Major streets
+        { kind: 2, max: 45 }, // Minor streets
+        { kind: 8, max: 16 }  // Pedestrian / service streets
+      ];
+      var result = [];
+      var usedVerts = 0;
+      for (var qi = 0; qi < quotas.length && result.length < 155; qi++) {
+        var arr = buckets[quotas[qi].kind] || [];
+        arr.sort(function (a, b) { return a.dist2 - b.dist2; });
+        for (var ai = 0; ai < arr.length && ai < quotas[qi].max && result.length < 155; ai++) {
+          var pPts = arr[ai].pts;
+          var cap = (quotas[qi].kind === 6 || quotas[qi].kind === 7) ? 40 : 50;
+          var vCount = Math.min(pPts.length, cap);
+          if (usedVerts + vCount > 940) continue;
+          result.push({ kind: arr[ai].kind, pts: pPts });
+          usedVerts += vCount;
         }
-        cb(null, result);
-      });
-    }
-  });
+      }
+
+      if (result.length > 0) {
+        _roadCache[cacheKey] = { ts: now, polys: result };
+        _roadCacheKeys.push(cacheKey);
+        if (_roadCacheKeys.length > 20) {
+          var old = _roadCacheKeys.shift();
+          delete _roadCache[old];
+        }
+      }
+      cb(null, result);
+    }, false);
+  }
 }
 
 module.exports = {

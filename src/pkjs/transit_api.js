@@ -178,7 +178,7 @@ function queryTransitousMapStops(lat, lon, radiusM, cb) {
   });
 }
 
-function fetchNearbyStops(lat, lon, radiusM, cb) {
+function fetchNearbyStops(lat, lon, radiusM, cb, onStopsReady) {
   var initialR = radiusM || 900;
   queryTransitousMapStops(lat, lon, initialR, function (err, rawStops) {
     if (err) {
@@ -195,6 +195,24 @@ function fetchNearbyStops(lat, lon, radiusM, cb) {
         stopList[i]._distM = haversineMeters(lat, lon, stopList[i].lat, stopList[i].lon);
       }
       stopList.sort(function (a, b) { return a._distM - b._distM; });
+
+      if (typeof onStopsReady === "function") {
+        var earlyStops = [];
+        var maxEarly = Math.min(stopList.length, 40);
+        for (var em = 0; em < maxEarly; em++) {
+          var es = stopList[em];
+          earlyStops.push({
+            stopId: es.stopId,
+            name: es.name || "Stop",
+            lat: es.lat,
+            lon: es.lon,
+            mode: normalizeMode(es.modes[0], ""),
+            etaMins: 255,
+            nearbyIdx: (em < 12) ? em : -1
+          });
+        }
+        onStopsReady(earlyStops);
+      }
 
       var topNearby = stopList.slice(0, 12);
       runConcurrent(topNearby, 4, function (stop, idx, next) {
@@ -238,7 +256,7 @@ function fetchNearbyStops(lat, lon, radiusM, cb) {
           nearbyById[nearbyItems[k].stopId] = { idx: k, item: nearbyItems[k] };
         }
         var mapStops = [];
-        var maxMap = Math.min(stopList.length, 24);
+        var maxMap = Math.min(stopList.length, 40);
         for (var m = 0; m < maxMap; m++) {
           var s = stopList[m];
           var nb = nearbyById[s.stopId];
@@ -269,6 +287,40 @@ function fetchNearbyStops(lat, lon, radiusM, cb) {
     } else {
       processStops(valid);
     }
+  });
+}
+
+function fetchMapStopsOnly(lat, lon, radiusM, cb) {
+  var r = radiusM || 900;
+  queryTransitousMapStops(lat, lon, r, function (err, rawStops) {
+    if (err) {
+      cb(err);
+      return;
+    }
+    var valid = (rawStops || []).filter(function (s) {
+      return s && s.stopId && s.modes && s.modes.length > 0 &&
+             typeof s.lat === "number" && typeof s.lon === "number";
+    });
+    for (var i = 0; i < valid.length; i++) {
+      valid[i]._distM = haversineMeters(lat, lon, valid[i].lat, valid[i].lon);
+    }
+    valid.sort(function (a, b) { return a._distM - b._distM; });
+
+    var mapStops = [];
+    var maxMap = Math.min(valid.length, 40);
+    for (var m = 0; m < maxMap; m++) {
+      var s = valid[m];
+      mapStops.push({
+        stopId: s.stopId,
+        name: s.name || "Stop",
+        lat: s.lat,
+        lon: s.lon,
+        mode: normalizeMode(s.modes[0], ""),
+        etaMins: 255,
+        nearbyIdx: -1
+      });
+    }
+    cb(null, { mapStops: mapStops });
   });
 }
 
@@ -394,9 +446,19 @@ function fetchStopDetail(stopId, stopLat, stopLon, stopName, userLat, userLon, p
       return;
     }
     var valid = stops.filter(function (s) { return s && s.stopId && s.modes && s.modes.length > 0; });
+    for (var vi = 0; vi < valid.length; vi++) {
+      valid[vi]._d = haversineMeters(stopLat, stopLon, valid[vi].lat, valid[vi].lon);
+    }
+    var targetName = String(stopName || "").trim().toLowerCase();
     valid.sort(function (a, b) {
-      return haversineMeters(stopLat, stopLon, a.lat, a.lon) -
-             haversineMeters(stopLat, stopLon, b.lat, b.lon);
+      if (targetName) {
+        var na = String(a.name || "").trim().toLowerCase();
+        var nb = String(b.name || "").trim().toLowerCase();
+        var ma = (a._d <= 60 && (na === targetName || na.indexOf(targetName) === 0 || targetName.indexOf(na) === 0)) ? 0 : 1;
+        var mb = (b._d <= 60 && (nb === targetName || nb.indexOf(targetName) === 0 || targetName.indexOf(nb) === 0)) ? 0 : 1;
+        if (ma !== mb) return ma - mb;
+      }
+      return a._d - b._d;
     });
     if (valid.length === 0) {
       cb(new Error("No active stop near pin"));
@@ -659,6 +721,7 @@ module.exports = {
   haversineMeters: haversineMeters,
   normalizeMode: normalizeMode,
   fetchNearbyStops: fetchNearbyStops,
+  fetchMapStopsOnly: fetchMapStopsOnly,
   fetchStopDetail: fetchStopDetail,
   fetchLiveVehicles: fetchLiveVehicles,
   fetchDirections: fetchDirections,

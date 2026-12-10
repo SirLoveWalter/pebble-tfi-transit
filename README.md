@@ -43,14 +43,14 @@ A modern **Pebble C + PebbleKit JS** public transport companion crafted specific
   - `main.c`: App lifecycle and AppMessage update routing.
   - `model.h` / `model.c`: Compact static `AppState`, `Persist` storage for saved destinations, Ireland fixed-point coordinate projection, and semantic transit colors.
   - `comms.h` / `comms.c`: Queued AppMessage transport and bounds-checked binary blob deserialization.
-  - `map_layer.h` / `map_layer.c`: Custom Pebble `Layer` rendering rivers/roads/rail/tramways, route polylines, stops, live vehicle markers with directional headings & de-cluttered badges, and HUD overlays.
+  - `map_layer.h` / `map_layer.c`: Custom Pebble `Layer` rendering filled parks & rivers, roads, pedestrian paths, rail, tramways, route polylines, stops, live vehicle markers with directional headings & de-cluttered badges, and HUD overlays.
   - `main_window.h` / `main_window.c`: 4-mode animated layout state machine (`PropertyAnimation`) and `TouchService` pan/tap handler (`#ifdef PBL_TOUCH`).
-  - `detail_window.h` / `detail_window.c`: Full stop departure schedule and inline details.
+  - `detail_window.h` / `detail_window.c`: Single-line scrolling stop header, past + upcoming departure schedule, and inline details.
   - `directions_window.h` / `directions_window.c`: Pebble Timeline leg list and touch-pannable Route Map sub-window.
 - **Phone Companion (`src/pkjs/`)**:
-  - `index.js`: Geolocation (with Ireland bounding check & Dublin fallback for emulators), FIFO AppMessage queue, and request routing.
+  - `index.js`: Cached non-blocking geolocation, 2-tier priority AppMessage queue, rolling stop cache, and request routing.
   - `transit_api.js`: Transitous v5 GTFS-RT stops/stoptimes/journey planner, Bustimes.org live Ireland buses, Iarnród Éireann live trains, optional NTA GTFS-R v2 vehicle overlay, and pure-JS `Europe/Dublin` GMT/IST DST clock formatting.
-  - `map_data.js`: Pure-ES5 OpenFreeMap MVT (`.pbf`) vector tile protobuf decoder (`transportation`, `waterway`, `water`), Douglas-Peucker simplifier, polyline decoder, and Pebble binary packers.
+  - `map_data.js`: Pure-ES5 OpenFreeMap MVT (`.pbf`) vector tile protobuf decoder (`transportation`, `waterway`, `water`, `landcover`, `park`) with O(1) layer skipping, Sutherland-Hodgman polygon clipper, Douglas-Peucker simplifier, polyline decoder, and Pebble binary packers.
   - `destinations.js` / `config_page.js`: Persistent saved destinations, Ireland-wide geocode search, city presets, and optional NTA API key settings UI.
 
 ---
