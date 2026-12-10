@@ -131,6 +131,32 @@ assert.strictEqual(roadBlobs[0][0], 1, "1 road poly");
 assert.strictEqual(roadBlobs[0][1], 3, "kind WATER");
 assert.strictEqual(roadBlobs[0][2], 2, "2 vertices");
 
+// sampleRouteByLegs + packRoutePolyBlob exact index preservation
+var mockPts = function (n, lat0) {
+  var a = [];
+  for (var i = 0; i < n; i++) a.push({ lat: lat0 + i * 0.0002, lon: -6.2603 });
+  return a;
+};
+var sampledLegs = mapData.sampleRouteByLegs([
+  { mode: 4, pts: mockPts(25, 53.340) },
+  { mode: 0, pts: mockPts(120, 53.345) },
+  { mode: 4, pts: mockPts(18, 53.370) }
+], 80);
+assert(sampledLegs.pts.length <= 80 && sampledLegs.pts.length >= 40, "sampleRouteByLegs uses budget <= 80");
+assert.strictEqual(sampledLegs.ranges.length, 3, "3 leg ranges returned");
+assert.strictEqual(sampledLegs.ranges[0].start, 0, "Leg 0 starts at 0");
+assert.strictEqual(sampledLegs.ranges[0].start + sampledLegs.ranges[0].count,
+                   sampledLegs.ranges[1].start, "Leg 0..1 contiguous");
+assert.strictEqual(sampledLegs.ranges[1].start + sampledLegs.ranges[1].count,
+                   sampledLegs.ranges[2].start, "Leg 1..2 contiguous");
+assert.strictEqual(sampledLegs.ranges[2].start + sampledLegs.ranges[2].count,
+                   sampledLegs.pts.length, "All sampled points accounted for");
+assert(sampledLegs.ranges[0].count >= 14, "Walking leg preserves >= 14 pts");
+var routeChunks = mapData.packRoutePolyBlob(sampledLegs.pts, 53.3498, -6.2603);
+assert.strictEqual(routeChunks.length, 1, "80pts fits in 1 BLE chunk");
+assert(routeChunks[0].length <= 760, "Route poly chunk <= 760B");
+assert.strictEqual(routeChunks[0][0], sampledLegs.pts.length, "packRoutePolyBlob keeps exact <=80 pt count");
+
 // Destinations, settings (including pastMinutes = 0 preservation), saved stops & config URL
 var dlist = dests.getDestinationsWithDistance(53.3498, -6.2603);
 assert(dlist.length >= 3, "Default Dublin destinations present");
@@ -248,8 +274,19 @@ transit.fetchDirections(53.3498, -6.2603, 53.3464, -6.2925, 0, function (err, di
   assert(!err && dir, "Directions error: " + err);
   assert(dir.legs.length >= 1, "At least 1 leg");
   assert(dir.routePts.length >= 2, "Route polyline decoded");
-  console.log("  Directions:", dir.totalMin + "m", dir.timeRange, "legs:", dir.legs.length,
-              "poly pts:", dir.routePts.length);
+  assert(dir.departTime && dir.departTime.indexOf(":") > 0, "Expected departTime");
+  assert(dir.arriveTime && dir.arriveTime.indexOf(":") > 0, "Expected arriveTime");
+  for (var li = 0; li < dir.legs.length; li++) {
+    var lg = dir.legs[li];
+    assert(typeof lg.fromLat === "number" && typeof lg.fromLon === "number", "Leg has origin coords");
+    assert(Array.isArray(lg.pts) && lg.pts.length >= 2, "Leg has pts array");
+  }
+  var sampledDir = mapData.sampleRouteByLegs(dir.legs, 80);
+  assert(sampledDir.pts.length >= 2 && sampledDir.pts.length <= 80, "Sampled route within 80pt cap");
+  assert.strictEqual(sampledDir.ranges.length, dir.legs.length, "Range per leg");
+  console.log("  Directions:", dir.totalMin + "m", dir.departTime + " -> " + dir.arriveTime,
+              "legs:", dir.legs.length, "poly pts:", dir.routePts.length,
+              "sampled:", sampledDir.pts.length);
   doneOne("Dublin Public Transport Directions");
 });
 

@@ -31,6 +31,9 @@ void map_layer_set_highlighted_saved_stop(MapLayer *map_layer, int16_t saved_sto
 
 void map_layer_center_on_user(MapLayer *map_layer);
 void map_layer_center_on_route(MapLayer *map_layer);
+void map_layer_center_on_route_range(MapLayer *map_layer, uint8_t start_idx, uint8_t count,
+                                     int32_t fallback_lat_e5, int32_t fallback_lon_e5,
+                                     const char *focus_label);
 void map_layer_get_center(MapLayer *map_layer, int32_t *out_lat_e5, int32_t *out_lon_e5);
 uint16_t map_layer_get_fetch_radius_m(MapLayer *map_layer);
 bool map_layer_needs_road_fetch(MapLayer *map_layer);

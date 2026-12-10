@@ -177,22 +177,122 @@ function packRoadsChunks(polylines, origLat, origLon) {
   return chunks;
 }
 
+function sampleRouteByLegs(legs, maxTotalPts) {
+  var cap = maxTotalPts || 80;
+  var list = legs || [];
+  var rawLists = [];
+  var quotas = [];
+  var used = 0;
+
+  for (var i = 0; i < list.length; i++) {
+    var leg = list[i];
+    var raw = (leg && leg.pts && leg.pts.length >= 2)
+      ? leg.pts
+      : ((leg && typeof leg.fromLat === "number" && typeof leg.fromLon === "number" &&
+          typeof leg.toLat === "number" && typeof leg.toLon === "number")
+          ? [{ lat: leg.fromLat, lon: leg.fromLon }, { lat: leg.toLat, lon: leg.toLon }]
+          : []);
+    rawLists.push(raw);
+    if (raw.length < 2) {
+      quotas.push(0);
+    } else {
+      var minQ = (leg.mode === 4) ? 14 : 4;
+      var q = Math.min(raw.length, minQ);
+      quotas.push(q);
+      used += q;
+    }
+  }
+
+  while (used > cap) {
+    var reduced = false;
+    for (var rPass = 0; rPass < 2 && used > cap; rPass++) {
+      for (var ri = 0; ri < quotas.length && used > cap; ri++) {
+        var minFloor = (rPass === 0 && list[ri] && list[ri].mode === 4) ? 4 : 2;
+        if (quotas[ri] > minFloor) {
+          quotas[ri]--;
+          used--;
+          reduced = true;
+        }
+      }
+    }
+    if (!reduced) break;
+  }
+
+  var extraNeed = [];
+  var totalExtra = 0;
+  for (var ei = 0; ei < rawLists.length; ei++) {
+    var need = Math.max(0, rawLists[ei].length - quotas[ei]);
+    extraNeed.push(need);
+    totalExtra += need;
+  }
+
+  var rem = cap - used;
+  if (rem > 0 && totalExtra > 0) {
+    for (var ai = 0; ai < quotas.length; ai++) {
+      if (extraNeed[ai] > 0) {
+        var add = Math.min(extraNeed[ai], Math.floor((rem * extraNeed[ai]) / totalExtra));
+        quotas[ai] += add;
+        used += add;
+      }
+    }
+    var rem2 = cap - used;
+    for (var prefWalk = 0; prefWalk < 2 && rem2 > 0; prefWalk++) {
+      for (var gi = 0; gi < quotas.length && rem2 > 0; gi++) {
+        var isWalk = Boolean(list[gi] && list[gi].mode === 4);
+        if (prefWalk === 0 && !isWalk) continue;
+        if (quotas[gi] < rawLists[gi].length) {
+          quotas[gi]++;
+          used++;
+          rem2--;
+        }
+      }
+    }
+  }
+
+  var combinedPts = [];
+  var ranges = [];
+  for (var li = 0; li < rawLists.length; li++) {
+    var src = rawLists[li];
+    var target = quotas[li];
+    var start = combinedPts.length;
+    if (src.length < 2 || target <= 0) {
+      ranges.push({ start: start, count: 0 });
+      continue;
+    }
+    if (src.length <= target) {
+      for (var k = 0; k < src.length; k++) {
+        combinedPts.push(src[k]);
+      }
+      ranges.push({ start: start, count: src.length });
+    } else {
+      for (var s = 0; s < target; s++) {
+        var idx = Math.round((s * (src.length - 1)) / (target - 1));
+        combinedPts.push(src[idx]);
+      }
+      ranges.push({ start: start, count: target });
+    }
+  }
+
+  return { pts: combinedPts, ranges: ranges };
+}
+
 function packRoutePolyBlob(pts, origLat, origLon) {
   var sampled = [];
   if (pts && pts.length > 0) {
-    var step = Math.max(1, Math.ceil(pts.length / 78));
-    for (var i = 0; i < pts.length; i += step) {
-      sampled.push(pts[i]);
-    }
-    if (sampled[sampled.length - 1] !== pts[pts.length - 1] && sampled.length < 80) {
-      sampled.push(pts[pts.length - 1]);
+    if (pts.length <= 80) {
+      sampled = pts.slice();
+    } else {
+      for (var i = 0; i < 80; i++) {
+        var idx = Math.round((i * (pts.length - 1)) / 79);
+        sampled.push(pts[idx]);
+      }
     }
   }
   var chunks = [];
   var cur = [0];
   var count = 0;
   for (var j = 0; j < sampled.length; j++) {
-    if (cur.length + 4 > 960 && count > 0) {
+    if (cur.length + 4 > 760 && count > 0) {
       cur[0] = count;
       chunks.push(cur);
       cur = [0];
@@ -1282,6 +1382,7 @@ module.exports = {
   packVehiclesBlob: packVehiclesBlob,
   packRoadsChunks: packRoadsChunks,
   packRoutePolyBlob: packRoutePolyBlob,
+  sampleRouteByLegs: sampleRouteByLegs,
   decodePolyline: decodePolyline,
   douglasPeucker: douglasPeucker,
   decodeMvtTile: decodeMvtTile,

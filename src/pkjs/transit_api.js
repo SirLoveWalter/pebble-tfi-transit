@@ -731,6 +731,11 @@ function fetchDirections(fromLat, fromLon, toLat, toLon, itinIdx, cb) {
       var durMin = Math.max(1, Math.round((l.duration || 0) / 60));
       var fromName = (l.from && l.from.name && l.from.name !== "START") ? l.from.name : "Here";
       var toName = (l.to && l.to.name && l.to.name !== "END") ? l.to.name : "Destination";
+      var fLat = (l.from && typeof l.from.lat === "number") ? l.from.lat : fromLat;
+      var fLon = (l.from && typeof l.from.lon === "number") ? l.from.lon : fromLon;
+      var tLat = (l.to && typeof l.to.lat === "number") ? l.to.lat : toLat;
+      var tLon = (l.to && typeof l.to.lon === "number") ? l.to.lon : toLon;
+      var fromStopId = (l.from && l.from.stopId) ? String(l.from.stopId) : "";
       var badge = l.routeShortName || l.displayName || "";
       if (!badge) {
         if (mode === 4) badge = "WALK";
@@ -751,29 +756,43 @@ function fetchDirections(fromLat, fromLon, toLat, toLon, itinIdx, cb) {
               (l.headsign ? (" · " + l.headsign) : "");
       }
 
+      var legPts = [];
+      if (l.legGeometry && l.legGeometry.points) {
+        legPts = mapData.decodePolyline(l.legGeometry.points, l.legGeometry.precision || 6);
+        for (var p = 0; p < legPts.length; p++) {
+          routePts.push(legPts[p]);
+        }
+      }
+      if (legPts.length < 2) {
+        legPts = [{ lat: fLat, lon: fLon }, { lat: tLat, lon: tLon }];
+      }
+
       legs.push({
         badge: badge,
         title: title,
         subtitle: sub,
         headsign: l.headsign || "",
+        fromName: fromName,
+        fromStopId: fromStopId,
+        fromLat: fLat,
+        fromLon: fLon,
+        toName: toName,
+        toLat: tLat,
+        toLon: tLon,
         durationMin: durMin,
         distanceM: Math.round(l.distance || 0),
         mode: mode,
-        isLive: Boolean(l.realTime)
+        isLive: Boolean(l.realTime),
+        pts: legPts
       });
-
-      if (l.legGeometry && l.legGeometry.points) {
-        var decoded = mapData.decodePolyline(l.legGeometry.points, l.legGeometry.precision || 6);
-        for (var p = 0; p < decoded.length; p++) {
-          routePts.push(decoded[p]);
-        }
-      }
     }
 
     cb(null, {
       itinIdx: idx,
       itinTotal: itins.length,
       totalMin: totalMin,
+      departTime: startStr || "",
+      arriveTime: endStr || "",
       timeRange: timeRange,
       transfers: typeof it.transfers === "number" ? it.transfers : 0,
       isLive: anyLive,

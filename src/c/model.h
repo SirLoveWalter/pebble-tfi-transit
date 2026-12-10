@@ -157,7 +157,11 @@ typedef struct {
   char badge[10];
   char title[32];
   char subtitle[28];
-  char headsign[24];
+  char stop_name[28];
+  int32_t stop_lat_e5;
+  int32_t stop_lon_e5;
+  uint8_t poly_start;
+  uint8_t poly_count;
   uint16_t duration_min;
   uint16_t distance_m;
   uint8_t mode;
@@ -168,6 +172,8 @@ typedef struct {
   bool loading;
   char dest_name[28];
   char time_range[20];
+  char depart_time[8];
+  char arrive_time[8];
   uint16_t total_min;
   uint8_t itin_idx;
   uint8_t itin_total;

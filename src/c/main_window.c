@@ -792,10 +792,16 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
   }
 }
 
-static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
+void main_window_refresh(void) {
   vibes_short_pulse();
   comms_request_init_sync(s_map_layer ? map_layer_get_fetch_radius_m(s_map_layer) : 900);
   if (s_nearby_layer) layer_mark_dirty(s_nearby_layer);
+  if (s_dest_layer) layer_mark_dirty(s_dest_layer);
+  if (s_map_layer) layer_mark_dirty(s_map_layer);
+}
+
+static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
+  main_window_refresh();
 }
 
 static void back_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -814,7 +820,7 @@ static void click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_BACK, back_click_handler);
 }
 
-static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
+void main_window_on_tick(void) {
   if (s_map_layer) layer_mark_dirty(s_map_layer);
 }
 
@@ -837,7 +843,6 @@ static void window_load(Window *window) {
   layer_add_child(root, s_map_layer);
 
   apply_mode(MODE_LANDING, false);
-  tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
 }
 
 static void window_appear(Window *window) {
@@ -862,7 +867,6 @@ static void window_disappear(Window *window) {
 
 static void window_unload(Window *window) {
   s_window_visible = false;
-  tick_timer_service_unsubscribe();
   animation_unschedule_all();
 #ifdef PBL_TOUCH
   touch_service_unsubscribe();

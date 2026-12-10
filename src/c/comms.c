@@ -534,10 +534,37 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
     case RESP_DIR_HEADER: {
       st->directions.loading = false;
       st->directions.leg_count = 0;
+      st->directions.depart_time[0] = '\0';
+      st->directions.arrive_time[0] = '\0';
       safe_copy_str(st->directions.dest_name, sizeof(st->directions.dest_name),
                     get_str(iter, MESSAGE_KEY_Title));
       safe_copy_str(st->directions.time_range, sizeof(st->directions.time_range),
                     get_str(iter, MESSAGE_KEY_Subtitle));
+      const char *extra = get_str(iter, MESSAGE_KEY_Extra);
+      if (extra) {
+        const char *sep = strchr(extra, '|');
+        if (sep) {
+          size_t dlen = (size_t)(sep - extra);
+          safe_copy_bytes(st->directions.depart_time, sizeof(st->directions.depart_time),
+                          (const uint8_t *)extra, dlen);
+          safe_copy_str(st->directions.arrive_time, sizeof(st->directions.arrive_time), sep + 1);
+        } else {
+          safe_copy_str(st->directions.depart_time, sizeof(st->directions.depart_time), extra);
+        }
+      }
+      if (!st->directions.depart_time[0] || !st->directions.arrive_time[0]) {
+        const char *dash = strstr(st->directions.time_range, " - ");
+        if (dash) {
+          if (!st->directions.depart_time[0]) {
+            safe_copy_bytes(st->directions.depart_time, sizeof(st->directions.depart_time),
+                            (const uint8_t *)st->directions.time_range,
+                            (size_t)(dash - st->directions.time_range));
+          }
+          if (!st->directions.arrive_time[0]) {
+            safe_copy_str(st->directions.arrive_time, sizeof(st->directions.arrive_time), dash + 3);
+          }
+        }
+      }
       st->directions.total_min = (uint16_t)get_int(iter, MESSAGE_KEY_RadiusM, 0);
       st->directions.itin_idx = (uint8_t)get_int(iter, MESSAGE_KEY_Index, 0);
       st->directions.itin_total = (uint8_t)get_int(iter, MESSAGE_KEY_Total, 1);
@@ -555,12 +582,17 @@ static void inbox_received_cb(DictionaryIterator *iter, void *context) {
         safe_copy_str(leg->badge, sizeof(leg->badge), get_str(iter, MESSAGE_KEY_Badge));
         safe_copy_str(leg->title, sizeof(leg->title), get_str(iter, MESSAGE_KEY_Title));
         safe_copy_str(leg->subtitle, sizeof(leg->subtitle), get_str(iter, MESSAGE_KEY_Subtitle));
-        safe_copy_str(leg->headsign, sizeof(leg->headsign), get_str(iter, MESSAGE_KEY_Extra));
+        safe_copy_str(leg->stop_name, sizeof(leg->stop_name), get_str(iter, MESSAGE_KEY_Extra));
+        leg->stop_lat_e5 = get_int(iter, MESSAGE_KEY_LatE5, 0);
+        leg->stop_lon_e5 = get_int(iter, MESSAGE_KEY_LonE5, 0);
         leg->duration_min = (uint16_t)get_int(iter, MESSAGE_KEY_MetaA, 0);
         leg->distance_m = (uint16_t)get_int(iter, MESSAGE_KEY_RadiusM, 0);
         int32_t packed_meta = get_int(iter, MESSAGE_KEY_MetaB, 0);
         leg->mode = (uint8_t)(packed_meta & 0x0F);
         leg->is_live = ((packed_meta >> 4) & 1) != 0;
+        int32_t packed_poly = get_int(iter, MESSAGE_KEY_MetaC, 0);
+        leg->poly_start = (uint8_t)(packed_poly & 0xFF);
+        leg->poly_count = (uint8_t)((packed_poly >> 8) & 0xFF);
         if ((uint8_t)(idx + 1) > st->directions.leg_count) {
           st->directions.leg_count = (uint8_t)(idx + 1);
         }

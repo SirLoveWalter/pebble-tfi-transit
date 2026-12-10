@@ -1,9 +1,11 @@
 #include "directions_window.h"
+#include "detail_window.h"
 #include "model.h"
 #include "comms.h"
 #include "map_layer.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static Window *s_window = NULL;
 static Layer *s_canvas = NULL;
@@ -15,6 +17,7 @@ static int16_t s_scroll_y = 0;
 static Window *s_route_win = NULL;
 static MapLayer *s_route_map = NULL;
 static AppTimer *s_route_map_timer = NULL;
+static int16_t s_route_focus_leg = -1; // -1 = full route, >= 0 = walking leg index
 
 static void route_map_timer_cb(void *ctx) {
   s_route_map_timer = NULL;
@@ -37,6 +40,29 @@ static void schedule_route_map_fetch(uint32_t delay_ms) {
   } else {
     s_route_map_timer = app_timer_register(delay_ms, route_map_timer_cb, NULL);
   }
+}
+
+static void focus_route_map(void) {
+  if (!s_route_map) return;
+  AppState *st = model_get();
+  const DirectionsData *dir = &st->directions;
+  if (s_route_focus_leg >= 0 && s_route_focus_leg < (int16_t)dir->leg_count) {
+    const DirLeg *leg = &dir->legs[s_route_focus_leg];
+    map_layer_center_on_route_range(
+        s_route_map, leg->poly_start, leg->poly_count,
+        leg->stop_lat_e5, leg->stop_lon_e5,
+        leg->title[0] ? leg->title : "Walk");
+  } else {
+    map_layer_center_on_route(s_route_map);
+  }
+}
+
+static void directions_window_refresh(void) {
+  AppState *st = model_get();
+  vibes_short_pulse();
+  comms_request_directions(s_dest_idx, (int16_t)st->directions.itin_idx);
+  if (s_canvas) layer_mark_dirty(s_canvas);
+  if (s_route_map) layer_mark_dirty(s_route_map);
 }
 
 #ifdef PBL_TOUCH
@@ -91,15 +117,20 @@ static void route_down_click(ClickRecognizerRef recognizer, void *context) {
 
 static void route_select_click(ClickRecognizerRef recognizer, void *context) {
   if (s_route_map) {
-    map_layer_center_on_route(s_route_map);
+    focus_route_map();
     schedule_route_map_fetch(220);
   }
+}
+
+static void route_select_long(ClickRecognizerRef recognizer, void *context) {
+  directions_window_refresh();
 }
 
 static void route_click_config(void *context) {
   window_single_click_subscribe(BUTTON_ID_UP, route_up_click);
   window_single_click_subscribe(BUTTON_ID_DOWN, route_down_click);
   window_single_click_subscribe(BUTTON_ID_SELECT, route_select_click);
+  window_long_click_subscribe(BUTTON_ID_SELECT, 600, route_select_long, NULL);
 }
 
 static void route_win_load(Window *win) {
@@ -107,9 +138,9 @@ static void route_win_load(Window *win) {
   GRect bounds = layer_get_bounds(root);
   s_route_map = map_layer_create(bounds);
   map_layer_set_mode(s_route_map, MAP_MODE_FULL_ROUTE);
-  map_layer_center_on_route(s_route_map);
+  focus_route_map();
   layer_add_child(root, s_route_map);
-  schedule_route_map_fetch(220);
+  schedule_route_map_fetch(0);
 }
 
 static void route_win_appear(Window *win) {
@@ -146,7 +177,8 @@ static void route_win_unload(Window *win) {
   s_route_win = NULL;
 }
 
-static void push_route_map(void) {
+static void push_route_map(int16_t focus_leg_idx) {
+  s_route_focus_leg = focus_leg_idx;
   if (!s_route_win) {
     s_route_win = window_create();
     window_set_click_config_provider(s_route_win, route_click_config);
@@ -156,8 +188,15 @@ static void push_route_map(void) {
       .disappear = route_win_disappear,
       .unload = route_win_unload
     });
+  } else {
+    focus_route_map();
+    schedule_route_map_fetch(0);
   }
   window_stack_push(s_route_win, true);
+}
+
+static int16_t dir_header_height(GRect bounds) {
+  return (bounds.size.w >= 180) ? 48 : 42;
 }
 
 static int16_t leg_row_height(int16_t idx, uint8_t count) {
@@ -167,7 +206,7 @@ static int16_t leg_row_height(int16_t idx, uint8_t count) {
 
 static void ensure_visible(GRect bounds) {
   AppState *st = model_get();
-  int16_t header_h = (bounds.size.h >= 200) ? 54 : 44;
+  int16_t header_h = dir_header_height(bounds);
   int16_t view_h = bounds.size.h - header_h;
   int16_t total_rows = (int16_t)st->directions.leg_count + 1;
 
@@ -193,7 +232,8 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   GFont f14 = fonts_get_system_font(FONT_KEY_GOTHIC_14);
   GFont f14b = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   GFont f18b = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  int16_t header_h = (bounds.size.h >= 200) ? 54 : 44;
+  bool wide = (bounds.size.w >= 180);
+  int16_t header_h = dir_header_height(bounds);
 
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
@@ -224,7 +264,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
           graphics_context_set_fill_color(ctx, bg);
           graphics_fill_rect(ctx, GRect(6, y + 4, bounds.size.w - 12, rh - 8), 4, GCornersAll);
           graphics_context_set_text_color(ctx, GColorWhite);
-          graphics_draw_text(ctx, "[o] View Route on Map", f14b,
+          graphics_draw_text(ctx, "Show full route", f14b,
                              GRect(10, y + 9, bounds.size.w - 20, 20),
                              GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
         } else {
@@ -305,33 +345,58 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(ctx, GRect(0, header_h - 2, bounds.size.w, 2), 0, GCornerNone);
 
+  int16_t pad_x = 6;
+  int16_t pill_w = 40;
+  int16_t pill_h = 16;
+  int16_t pill_x = bounds.size.w - pad_x - pill_w;
+  int16_t pill_y = wide ? 5 : 3;
+
+  // Line 1: Destination name (left) + current time pill (right)
   char hdr_top[36];
   snprintf(hdr_top, sizeof(hdr_top), "%s", dir->dest_name[0] ? dir->dest_name : "Destination");
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, hdr_top, f18b, GRect(8, 2, bounds.size.w - 48, 24),
+  graphics_draw_text(ctx, hdr_top, wide ? f18b : f14b,
+                     GRect(pad_x, wide ? 1 : 2, pill_x - pad_x - 4, wide ? 22 : 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
-  if (dir->itin_total > 0) {
-    char opt_buf[10];
-    snprintf(opt_buf, sizeof(opt_buf), "%u/%u", (unsigned)(dir->itin_idx + 1),
-             (unsigned)dir->itin_total);
-    graphics_context_set_fill_color(ctx, GColorDukeBlue);
-    graphics_fill_rect(ctx, GRect(bounds.size.w - 38, 4, 32, 16), 3, GCornersAll);
-    graphics_context_set_text_color(ctx, GColorChromeYellow);
-    graphics_draw_text(ctx, opt_buf, f14b, GRect(bounds.size.w - 38, 3, 32, 16),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  }
-
-  char hdr_sub[40];
-  if (dir->loading) {
-    snprintf(hdr_sub, sizeof(hdr_sub), "Searching TFI network...");
+  time_t now = time(NULL);
+  struct tm *lt = localtime(&now);
+  char clock_buf[8];
+  if (lt) {
+    strftime(clock_buf, sizeof(clock_buf), clock_is_24h_style() ? "%H:%M" : "%I:%M", lt);
   } else {
-    snprintf(hdr_sub, sizeof(hdr_sub), "%um · %s", (unsigned)dir->total_min,
-             dir->time_range[0] ? dir->time_range : "Hold SEL next opt");
+    snprintf(clock_buf, sizeof(clock_buf), "--:--");
   }
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, GRect(pill_x, pill_y, pill_w, pill_h), 3, GCornersAll);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_draw_text(ctx, clock_buf, f14b,
+                     GRect(pill_x + 2, pill_y - 2, pill_w - 4, pill_h + 2),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+
+  // Line 2: Depart (left border) + Arrive (right border)
+  int16_t row2_y = header_h - (wide ? 21 : 19);
   graphics_context_set_text_color(ctx, GColorMintGreen);
-  graphics_draw_text(ctx, hdr_sub, f14b, GRect(8, header_h - 22, bounds.size.w - 16, 18),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  if (dir->loading) {
+    graphics_draw_text(ctx, "Searching TFI network...", f14b,
+                       GRect(pad_x, row2_y, bounds.size.w - pad_x * 2, 16),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  } else {
+    GFont row2_font = wide ? f14b : f14;
+    int16_t half_w = (bounds.size.w - pad_x * 2) / 2 + 4;
+    char dep_buf[20];
+    char arr_buf[20];
+    snprintf(dep_buf, sizeof(dep_buf), "Depart: %s",
+             dir->depart_time[0] ? dir->depart_time : "--:--");
+    snprintf(arr_buf, sizeof(arr_buf), "Arrive: %s",
+             dir->arrive_time[0] ? dir->arrive_time : "--:--");
+    graphics_draw_text(ctx, dep_buf, row2_font,
+                       GRect(pad_x, row2_y, half_w, 16),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    graphics_draw_text(ctx, arr_buf, row2_font,
+                       GRect(bounds.size.w - pad_x - half_w, row2_y, half_w, 16),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+  }
 }
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -353,21 +418,27 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
   AppState *st = model_get();
-  if (st->directions.poly_count > 0 || !st->directions.loading) {
-    push_route_map();
+  const DirectionsData *dir = &st->directions;
+  if (dir->loading) return;
+
+  if (s_sel_idx == (int16_t)dir->leg_count) {
+    push_route_map(-1);
+  } else if (s_sel_idx >= 0 && s_sel_idx < (int16_t)dir->leg_count) {
+    const DirLeg *leg = &dir->legs[s_sel_idx];
+    if (leg->mode == MODE_WALK) {
+      push_route_map(s_sel_idx);
+    } else if (leg->stop_lat_e5 != 0 || leg->stop_lon_e5 != 0) {
+      comms_request_stop_detail(-1, leg->stop_name[0] ? leg->stop_name : leg->title,
+                                leg->stop_lat_e5, leg->stop_lon_e5);
+      detail_window_push();
+    } else {
+      push_route_map(s_sel_idx);
+    }
   }
 }
 
 static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
-  AppState *st = model_get();
-  if (st->directions.itin_total > 1) {
-    uint8_t next_itin = (uint8_t)((st->directions.itin_idx + 1) % st->directions.itin_total);
-    vibes_short_pulse();
-    s_sel_idx = 0;
-    s_scroll_y = 0;
-    comms_request_directions(s_dest_idx, (int16_t)next_itin);
-    layer_mark_dirty(s_canvas);
-  }
+  directions_window_refresh();
 }
 
 static void click_config_provider(void *context) {
@@ -419,10 +490,24 @@ void directions_window_on_data(uint32_t flags) {
   }
   if (s_route_map && (flags & (UPDATE_DIRECTIONS | UPDATE_MAP))) {
     if ((flags & UPDATE_DIRECTIONS) && map_layer_get_mode(s_route_map) == MAP_MODE_FULL_ROUTE) {
-      map_layer_center_on_route(s_route_map);
+      focus_route_map();
       schedule_route_map_fetch(220);
     } else {
       layer_mark_dirty(s_route_map);
     }
   }
+}
+
+void directions_window_on_tick(void) {
+  if (s_canvas) layer_mark_dirty(s_canvas);
+  if (s_route_map) layer_mark_dirty(s_route_map);
+}
+
+bool directions_window_refresh_if_top(void) {
+  Window *top = window_stack_get_top_window();
+  if (top && (top == s_window || top == s_route_win)) {
+    directions_window_refresh();
+    return true;
+  }
+  return false;
 }

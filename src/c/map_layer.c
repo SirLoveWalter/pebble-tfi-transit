@@ -52,6 +52,11 @@ typedef struct {
   int8_t marquee_dir;
   uint8_t marquee_pause;
   bool is_active;
+
+  // Optional focused route leg range (0/0 = show full route)
+  uint8_t route_focus_start;
+  uint8_t route_focus_count;
+  char route_focus_label[32];
 } MapLayerData;
 
 static MapLayerData *get_data(MapLayer *layer) {
@@ -386,8 +391,50 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, const MapLayer
                          st->directions.poly_origin_lat_e5, st->directions.poly_origin_lon_e5,
                          &cam_dx_m, &cam_dy_m);
 
-  graphics_context_set_stroke_color(ctx, GColorBlack);
-  graphics_context_set_stroke_width(ctx, 5);
+  bool has_focus = (data->route_focus_count >= 2 &&
+                    (uint16_t)data->route_focus_start + data->route_focus_count <= st->directions.poly_count);
+
+  if (!has_focus) {
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_context_set_stroke_width(ctx, 5);
+    GPoint prev = project_point(st->directions.poly_pts[0].dx_m,
+                                st->directions.poly_pts[0].dy_m,
+                                cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+    for (uint8_t i = 1; i < st->directions.poly_count; i++) {
+      GPoint cur = project_point(st->directions.poly_pts[i].dx_m,
+                                 st->directions.poly_pts[i].dy_m,
+                                 cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+      graphics_draw_line(ctx, prev, cur);
+      prev = cur;
+    }
+
+    graphics_context_set_stroke_color(ctx, GColorOrange);
+    graphics_context_set_stroke_width(ctx, 3);
+    prev = project_point(st->directions.poly_pts[0].dx_m,
+                         st->directions.poly_pts[0].dy_m,
+                         cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+    for (uint8_t i = 1; i < st->directions.poly_count; i++) {
+      GPoint cur = project_point(st->directions.poly_pts[i].dx_m,
+                                 st->directions.poly_pts[i].dy_m,
+                                 cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+      graphics_draw_line(ctx, prev, cur);
+      prev = cur;
+    }
+
+    GPoint end_pt = prev;
+    graphics_context_set_fill_color(ctx, GColorRed);
+    graphics_fill_circle(ctx, end_pt, 6);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_context_set_stroke_width(ctx, 1);
+    graphics_draw_circle(ctx, end_pt, 6);
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_circle(ctx, end_pt, 2);
+    return;
+  }
+
+  // Subtle context pass for full route when focused on a walking leg
+  graphics_context_set_stroke_color(ctx, GColorDarkGray);
+  graphics_context_set_stroke_width(ctx, 3);
   GPoint prev = project_point(st->directions.poly_pts[0].dx_m,
                               st->directions.poly_pts[0].dy_m,
                               cam_dx_m, cam_dy_m, scale_x16, hw, hh);
@@ -400,7 +447,7 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, const MapLayer
   }
 
   graphics_context_set_stroke_color(ctx, GColorOrange);
-  graphics_context_set_stroke_width(ctx, 3);
+  graphics_context_set_stroke_width(ctx, 1);
   prev = project_point(st->directions.poly_pts[0].dx_m,
                        st->directions.poly_pts[0].dy_m,
                        cam_dx_m, cam_dy_m, scale_x16, hw, hh);
@@ -412,14 +459,52 @@ static void draw_route_overlay(GContext *ctx, const AppState *st, const MapLayer
     prev = cur;
   }
 
-  GPoint end_pt = prev;
-  graphics_context_set_fill_color(ctx, GColorRed);
-  graphics_fill_circle(ctx, end_pt, 6);
+  // Bold highlighted pass for focused leg
+  uint8_t s0 = data->route_focus_start;
+  uint8_t s_end = (uint8_t)(s0 + data->route_focus_count);
+  GPoint focus_start_pt = project_point(st->directions.poly_pts[s0].dx_m,
+                                        st->directions.poly_pts[s0].dy_m,
+                                        cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 5);
+  prev = focus_start_pt;
+  for (uint8_t i = s0 + 1; i < s_end; i++) {
+    GPoint cur = project_point(st->directions.poly_pts[i].dx_m,
+                               st->directions.poly_pts[i].dy_m,
+                               cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+    graphics_draw_line(ctx, prev, cur);
+    prev = cur;
+  }
+
+  graphics_context_set_stroke_color(ctx, GColorOrange);
+  graphics_context_set_stroke_width(ctx, 3);
+  prev = focus_start_pt;
+  for (uint8_t i = s0 + 1; i < s_end; i++) {
+    GPoint cur = project_point(st->directions.poly_pts[i].dx_m,
+                               st->directions.poly_pts[i].dy_m,
+                               cam_dx_m, cam_dy_m, scale_x16, hw, hh);
+    graphics_draw_line(ctx, prev, cur);
+    prev = cur;
+  }
+  GPoint focus_end_pt = prev;
+
+  // Start marker (green circle) and end marker (red circle)
+  graphics_context_set_fill_color(ctx, GColorDarkGreen);
+  graphics_fill_circle(ctx, focus_start_pt, 5);
   graphics_context_set_stroke_color(ctx, GColorBlack);
   graphics_context_set_stroke_width(ctx, 1);
-  graphics_draw_circle(ctx, end_pt, 6);
+  graphics_draw_circle(ctx, focus_start_pt, 5);
   graphics_context_set_fill_color(ctx, GColorWhite);
-  graphics_fill_circle(ctx, end_pt, 2);
+  graphics_fill_circle(ctx, focus_start_pt, 2);
+
+  graphics_context_set_fill_color(ctx, GColorRed);
+  graphics_fill_circle(ctx, focus_end_pt, 6);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_draw_circle(ctx, focus_end_pt, 6);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_circle(ctx, focus_end_pt, 2);
 }
 
 static void draw_stop_marker(GContext *ctx, GPoint pt, uint8_t mode, bool compact, bool is_highlighted) {
@@ -708,9 +793,13 @@ static void draw_hud(GContext *ctx, const AppState *st, const MapLayerData *data
     } else {
       char hint[38];
       if (data->mode == MAP_MODE_FULL_ROUTE) {
-        snprintf(hint, sizeof(hint), "%s · %um",
-                 st->directions.dest_name[0] ? st->directions.dest_name : "Route",
-                 (unsigned)st->directions.total_min);
+        if (data->route_focus_label[0]) {
+          snprintf(hint, sizeof(hint), "%s", data->route_focus_label);
+        } else {
+          snprintf(hint, sizeof(hint), "%s · %um",
+                   st->directions.dest_name[0] ? st->directions.dest_name : "Route",
+                   (unsigned)st->directions.total_min);
+        }
       } else {
         snprintf(hint, sizeof(hint), "Drag to pan · Tap pin");
 #ifdef PBL_TOUCH
@@ -872,15 +961,14 @@ void map_layer_center_on_user(MapLayer *map_layer) {
   layer_mark_dirty(map_layer);
 }
 
-void map_layer_center_on_route(MapLayer *map_layer) {
+static void frame_poly_bbox(MapLayer *map_layer, uint8_t start_idx, uint8_t count) {
   MapLayerData *data = get_data(map_layer);
   AppState *st = model_get();
-  if (st->directions.poly_count == 0) {
-    map_layer_center_on_user(map_layer);
-    return;
-  }
   int16_t min_x = 32000, max_x = -32000, min_y = 32000, max_y = -32000;
-  for (uint8_t i = 0; i < st->directions.poly_count; i++) {
+  uint16_t end_idx = (uint16_t)start_idx + (uint16_t)count;
+  if (end_idx > st->directions.poly_count) end_idx = st->directions.poly_count;
+
+  for (uint16_t i = start_idx; i < end_idx; i++) {
     int16_t x = st->directions.poly_pts[i].dx_m;
     int16_t y = st->directions.poly_pts[i].dy_m;
     if (x < min_x) min_x = x;
@@ -897,16 +985,60 @@ void map_layer_center_on_route(MapLayer *map_layer) {
 
   int32_t span_x = (int32_t)max_x - (int32_t)min_x;
   int32_t span_y = (int32_t)max_y - (int32_t)min_y;
-  int32_t span = (span_x > span_y) ? span_x : span_y;
   GRect b = layer_get_bounds(map_layer);
-  int32_t target_px = (b.size.w > 40) ? (b.size.w - 36) : 160;
+  int32_t target_w = (b.size.w > 44) ? (b.size.w - 44) : 110;
+  int32_t target_h = (b.size.h > 72) ? (b.size.h - 72) : 100;
   data->zoom_idx = MAX_ZOOM_ROUTE;
   for (uint8_t z = 0; z <= MAX_ZOOM_ROUTE; z++) {
-    int32_t cap_m = (target_px * (int32_t)k_zoom_m_per_px_x16[z]) / 16;
-    if (cap_m >= span) {
+    int32_t cap_w = (target_w * (int32_t)k_zoom_m_per_px_x16[z]) / 16;
+    int32_t cap_h = (target_h * (int32_t)k_zoom_m_per_px_x16[z]) / 16;
+    if (cap_w >= span_x && cap_h >= span_y) {
       data->zoom_idx = z;
       break;
     }
+  }
+}
+
+void map_layer_center_on_route(MapLayer *map_layer) {
+  MapLayerData *data = get_data(map_layer);
+  AppState *st = model_get();
+  data->route_focus_start = 0;
+  data->route_focus_count = 0;
+  data->route_focus_label[0] = '\0';
+  if (st->directions.poly_count == 0) {
+    map_layer_center_on_user(map_layer);
+    return;
+  }
+  frame_poly_bbox(map_layer, 0, st->directions.poly_count);
+  update_badge_layout(map_layer);
+  layer_mark_dirty(map_layer);
+}
+
+void map_layer_center_on_route_range(MapLayer *map_layer, uint8_t start_idx, uint8_t count,
+                                     int32_t fallback_lat_e5, int32_t fallback_lon_e5,
+                                     const char *focus_label) {
+  MapLayerData *data = get_data(map_layer);
+  AppState *st = model_get();
+  data->route_focus_start = start_idx;
+  data->route_focus_count = count;
+  if (focus_label && focus_label[0]) {
+    strncpy(data->route_focus_label, focus_label, sizeof(data->route_focus_label) - 1);
+    data->route_focus_label[sizeof(data->route_focus_label) - 1] = '\0';
+  } else {
+    data->route_focus_label[0] = '\0';
+  }
+
+  if (st->directions.poly_count >= 2 && count >= 2 &&
+      (uint16_t)start_idx + (uint16_t)count <= st->directions.poly_count) {
+    frame_poly_bbox(map_layer, start_idx, count);
+  } else if (fallback_lat_e5 != 0 || fallback_lon_e5 != 0) {
+    data->center_lat_e5 = fallback_lat_e5;
+    data->center_lon_e5 = fallback_lon_e5;
+    data->initialized_center = true;
+    data->zoom_idx = 0;
+  } else {
+    map_layer_center_on_route(map_layer);
+    return;
   }
   update_badge_layout(map_layer);
   layer_mark_dirty(map_layer);

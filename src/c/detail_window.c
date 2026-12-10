@@ -511,13 +511,25 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
   layer_mark_dirty(s_canvas);
 }
 
-static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
+static void detail_window_refresh(void) {
   AppState *st = model_get();
   s_needs_initial_pos = true;
   vibes_short_pulse();
   comms_request_stop_detail(st->detail.nearby_idx, st->detail.stop_name,
                             st->detail.lat_e5, st->detail.lon_e5);
-  layer_mark_dirty(s_canvas);
+  if (s_canvas) layer_mark_dirty(s_canvas);
+}
+
+bool detail_window_refresh_if_top(void) {
+  if (s_window && window_stack_get_top_window() == s_window) {
+    detail_window_refresh();
+    return true;
+  }
+  return false;
+}
+
+static void select_long_handler(ClickRecognizerRef recognizer, void *context) {
+  detail_window_refresh();
 }
 
 static void click_config_provider(void *context) {

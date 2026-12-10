@@ -550,10 +550,28 @@ function handleGetDirections(payload) {
         enqueue({ Cmd: RESP_STATUS, Status: 3, Title: "No route found" }, true);
         return;
       }
+      var dirStops = [];
+      for (var si = 0; si < res.legs.length; si++) {
+        var sl = res.legs[si];
+        if (sl.mode !== 4 && sl.fromStopId) {
+          dirStops.push({
+            stopId: sl.fromStopId,
+            stopName: sl.fromName,
+            lat: sl.fromLat,
+            lon: sl.fromLon,
+            modes: [sl.mode === 1 ? "RAIL" : (sl.mode === 2 ? "TRAM" : "BUS")]
+          });
+        }
+      }
+      mergeRecentStops(dirStops);
+
+      var sampledRoute = mapData.sampleRouteByLegs(res.legs, 80);
+
       enqueue({
         Cmd: RESP_DIR_HEADER,
         Title: String(destName).slice(0, 27),
         Subtitle: String(res.timeRange).slice(0, 19),
+        Extra: (res.departTime || "") + "|" + (res.arriveTime || ""),
         RadiusM: res.totalMin,
         Index: res.itinIdx,
         Total: res.itinTotal,
@@ -563,6 +581,9 @@ function handleGetDirections(payload) {
       for (var i = 0; i < res.legs.length; i++) {
         var leg = res.legs[i];
         var packedMetaB = (leg.mode & 0x0f) | (leg.isLive ? 16 : 0);
+        var rng = (sampledRoute.ranges && sampledRoute.ranges[i])
+          ? sampledRoute.ranges[i] : { start: 0, count: 0 };
+        var stopLabel = (leg.mode === 4) ? (leg.toName || "") : (leg.fromName || "");
         enqueue({
           Cmd: RESP_DIR_LEG,
           Index: i,
@@ -570,14 +591,18 @@ function handleGetDirections(payload) {
           Badge: String(leg.badge).slice(0, 9),
           Title: String(leg.title).slice(0, 31),
           Subtitle: String(leg.subtitle).slice(0, 27),
-          Extra: String(leg.headsign || "").slice(0, 23),
+          Extra: String(stopLabel).slice(0, 27),
+          LatE5: toE5(leg.fromLat),
+          LonE5: toE5(leg.fromLon),
           RadiusM: leg.distanceM,
           MetaA: leg.durationMin,
-          MetaB: packedMetaB
+          MetaB: packedMetaB,
+          MetaC: (rng.start & 0xff) | ((rng.count & 0xff) << 8)
         }, true);
       }
-      if (res.routePts && res.routePts.length > 0) {
-        var polyChunks = mapData.packRoutePolyBlob(res.routePts, currentAnchor.lat, currentAnchor.lon);
+      var polyPts = (sampledRoute.pts && sampledRoute.pts.length > 0) ? sampledRoute.pts : res.routePts;
+      if (polyPts && polyPts.length > 0) {
+        var polyChunks = mapData.packRoutePolyBlob(polyPts, currentAnchor.lat, currentAnchor.lon);
         sendBlobChunks(RESP_ROUTE_POLY, polyChunks, currentAnchor.lat, currentAnchor.lon, true);
       }
     });
