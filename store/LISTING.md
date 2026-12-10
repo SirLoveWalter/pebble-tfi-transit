@@ -51,7 +51,20 @@ HOW TO NAVIGATE
 • Refresh anywhere: Shake twice or hold SELECT
 ```
 
-## Option A — Publish via Pebble CLI (`pebble publish`)
+## Option A — Publish via GitHub Actions OIDC (Recommended)
+
+`pebble publish` natively authenticates via GitHub Actions OIDC (`id-token: write`) without storing any long-lived tokens.
+
+1. In the Pebble Developer Dashboard (`https://appstore-api.repebble.com/dashboard`) → **Settings → Publish from GitHub Actions**, register:
+   - **Repository**: `SirLoveWalter/pebble-tfi-transit`
+   - **Workflow file**: `publish-pebble.yml`
+   - **Branch**: `main`
+2. Trigger **Publish to Pebble App Store** from the repository's **Actions** tab on branch `main`, or via GitHub CLI:
+   ```bash
+   gh workflow run publish-pebble.yml --ref main
+   ```
+
+## Option B — Publish via Pebble CLI (`pebble publish`)
 
 ```bash
 pebble login
@@ -70,10 +83,10 @@ pebble publish \
   --is-published
 ```
 
-## Option B — Upload via Web Dashboard
+## Option C — Upload via Web Dashboard
 
 1. Open `https://appstore-api.repebble.com/dashboard` and sign in.
 2. Create a new Watchapp with **Title** `TFI Transit`, **Category** `Daily`, **Source URL** `https://github.com/SirLoveWalter/pebble-tfi-transit`, and **Description** copied from `store/description.txt`.
 3. Upload **Small Icon** (`store/icon_small_80x80.png`), **Large Icon** (`store/icon_large_144x144.png`), and **Marketing Banner** (`store/banner_720x320.png`).
 4. In the **Emery** and **Basalt** asset collections, upload the matching 5 screenshots from `store/screenshots/`.
-5. Upload `releases/pebble-tfi-transit-v0.6.1.pbw` as the release build (`0.6.1`) and publish.
+5. Upload `releases/pebble-tfi-transit-v0.6.3.pbw` as the release build (`0.6.3`) and publish.

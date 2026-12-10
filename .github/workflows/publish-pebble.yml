@@ -1,0 +1,116 @@
+name: Publish to Pebble App Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version to publish (leave blank to use package.json version)"
+        required: false
+        type: string
+        default: ""
+      release_notes:
+        description: "Release notes (leave blank to use GitHub Release notes for v<version>)"
+        required: false
+        type: string
+        default: ""
+      upload_screenshots:
+        description: "Upload store/screenshots/* (required on first publish; replaces screenshots on updates)"
+        required: false
+        type: boolean
+        default: true
+      is_published:
+        description: "Publish immediately as visible in the Pebble App Store"
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pebble-tool
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --upgrade "pebble-tool>=5.3.0"
+          pebble --version
+
+      - name: Resolve version, PBW, and release notes
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION#v}"
+          if [ -z "$VERSION" ]; then
+            VERSION="$(jq -r '.version' package.json)"
+          fi
+          PBW_PATH="releases/pebble-tfi-transit-v${VERSION}.pbw"
+          if [ ! -f "$PBW_PATH" ]; then
+            echo "::error::PBW file not found at $PBW_PATH"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "pbw_path=$PBW_PATH" >> "$GITHUB_OUTPUT"
+
+          NOTES="$INPUT_RELEASE_NOTES"
+          if [ -z "$NOTES" ]; then
+            NOTES="$(gh release view "v${VERSION}" --json body --jq '.body // ""' 2>/dev/null || true)"
+          fi
+          printf '%s' "$NOTES" > "$RUNNER_TEMP/release_notes.txt"
+
+      - name: Publish to Pebble App Store
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          PBW_PATH: ${{ steps.meta.outputs.pbw_path }}
+          UPLOAD_SCREENSHOTS: ${{ inputs.upload_screenshots }}
+          IS_PUBLISHED: ${{ inputs.is_published }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          ARGS=(
+            --pbw "$PBW_PATH"
+            --name "TFI Transit"
+            --version "$APP_VERSION"
+            --category daily
+            --source "https://github.com/SirLoveWalter/pebble-tfi-transit"
+            --description "$(cat store/description.txt)"
+            --icon-small store/icon_small_80x80.png
+            --icon-large store/icon_large_144x144.png
+            --no-gif-all-platforms
+            --non-interactive
+          )
+
+          if [ -s "$RUNNER_TEMP/release_notes.txt" ]; then
+            ARGS+=(--release-notes "$(cat "$RUNNER_TEMP/release_notes.txt")")
+          fi
+
+          if [ "$IS_PUBLISHED" = "true" ]; then
+            ARGS+=(--is-published)
+          fi
+
+          if [ "$UPLOAD_SCREENSHOTS" = "true" ]; then
+            SHOTS=(store/screenshots/emery_*.png store/screenshots/basalt_*.png)
+            if [ ${#SHOTS[@]} -eq 0 ]; then
+              echo "::error::No screenshots found in store/screenshots/"
+              exit 1
+            fi
+            ARGS+=(--screenshots "${SHOTS[@]}" --replace-screenshots)
+          fi
+
+          pebble publish "${ARGS[@]}"
