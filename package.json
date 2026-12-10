@@ -1,9 +1,21 @@
 {
   "name": "pebble-tfi-transit",
   "author": "SirLoveWalter",
-  "version": "0.6.0",
+  "version": "0.6.1",
+  "description": "Live Ireland public transport tracker, interactive vector map, and journey planner for Pebble Time 2 and Pebble Time.",
+  "homepage": "https://github.com/SirLoveWalter/pebble-tfi-transit",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SirLoveWalter/pebble-tfi-transit.git"
+  },
   "keywords": [
-    "pebble-app"
+    "pebble-app",
+    "ireland",
+    "transit",
+    "tfi",
+    "dublin-bus",
+    "luas",
+    "irish-rail"
   ],
   "private": true,
   "dependencies": {},
@@ -33,10 +45,7 @@
             "bustimes.org",
             "api.irishrail.ie",
             "api.nationaltransport.ie",
-            "tiles.openfreemap.org",
-            "overpass.osm.ch",
-            "overpass.private.coffee",
-            "overpass-api.de"
+            "tiles.openfreemap.org"
           ]
         }
       }

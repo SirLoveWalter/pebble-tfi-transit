@@ -1,0 +1,17 @@
+Live Irish public transport tracker, interactive vector map, and journey planner for Pebble Time 2 and Pebble Time — covering Dublin Bus, Go-Ahead Ireland, Bus Éireann, Luas, DART, and Irish Rail across all of Ireland.
+
+WHAT YOU CAN DO
+• See nearby bus, Luas & train stops sorted by distance with big route badges and live arrival minutes (in red when delayed)
+• View an interactive vector map with streets, rivers, rail & Luas lines, stop pins, and live moving vehicles
+• Open any stop's full timetable, including past departures from the last 5 minutes (customizable 0–60 min in Settings)
+• Save favourite stops for quick proximity-sorted ETAs and map highlighting
+• Save destinations and get step-by-step transit directions with live Depart/Arrive times and route maps
+• Search any stop, station, or place in Ireland via the Pebble Settings page
+
+HOW TO NAVIGATE
+• Home: DOWN scrolls nearby stops, UP opens Saved, and SELECT expands the map full-screen
+• Full-Screen Map: Drag on Time 2 to pan, tap any stop/vehicle for live info, UP/DOWN to zoom, SELECT on a tapped stop for ETAs (or to re-center)
+• Stop Details: UP/DOWN scrolls departures; SELECT expands delay/origin info or saves/removes the stop at the bottom
+• Saved: Nearest saved stops sit at the bottom above destinations and Save Current Location — press SELECT for ETAs or directions
+• Directions: SELECT on Walk zooms the map to that walk; SELECT on a transit leg opens that stop's ETAs; Show full route shows the whole trip
+• Refresh anywhere: Shake twice or hold SELECT
